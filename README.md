@@ -1,6 +1,6 @@
 # Fantástico Laberinto
 
-![The Fantástico Laberinto title screen](screenshot.png)
+![Playing it in DOSBox: the hero in a forest clearing, three creatures around him](gameplay.png)
 
 *Fantástico Laberinto* ("Fantastic Labyrinth") is the game I wrote as my final project for
 Programming I at the Instituto Tecnológico de Morelia in 1998. It took months of demos to
@@ -17,7 +17,7 @@ their palette appended.
 
 ![The main menu backdrop](menu.png)
 
-![Playing it in DOSBox: the hero in a forest clearing, three creatures around him](gameplay.png)
+![The Fantástico Laberinto title screen](screenshot.png)
 
 ## Run it
 
