@@ -313,6 +313,7 @@ void SetVGA(void) {
   asm {
     mov ax, 0x4F05
     mov bx, 0x0000
+    mov dx, 0x0000
     int 0x10
     mov estadoh, ah
     mov estadol, al
