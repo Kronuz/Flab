@@ -4,8 +4,7 @@
 
 *Fantástico Laberinto* ("Fantastic Labyrinth") is the game I wrote as my final project for
 Programming I at the Instituto Tecnológico de Morelia in 1998. It took months of demos to
-convince a few professors I had written it. I made the artwork together with Cesar Manuel
-Romero Carmona, my friend from high school.
+convince a few professors I had written it. I made the artwork together with Cesar Romero, my friend from high school.
 
 On Tuuron, a small planet with three moons, a false wizard named Hantrox stole the four
 elemental gems that keep it alive and turned the labyrinth's people into their guardians.
@@ -17,6 +16,8 @@ and timer interrupt handlers, palette fades through the VGA DAC, and raw 640x480
 their palette appended.
 
 ![The main menu backdrop](menu.png)
+
+![Playing it in DOSBox: the hero in a forest clearing, three creatures around him](gameplay.png)
 
 ## Run it
 
