@@ -25,8 +25,8 @@ With [DOSBox Staging](https://www.dosbox-staging.org): `dosbox --set "dosbox mac
 
 ## Read more
 
-[Fantástico Laberinto](https://kronuz.github.io/projects/early-work/flab/) on my blog.
+[Fantástico Laberinto](https://kronuz.com/projects/early-work/flab/) on my blog.
 
-Part of my [early work](https://kronuz.github.io/projects/early-work/), the projects from my first website, recovered from an old backup.
+Part of my [early work](https://kronuz.com/projects/early-work/), the projects from my first website, recovered from an old backup.
 
 Released under the MIT license, see `LICENSE`.
