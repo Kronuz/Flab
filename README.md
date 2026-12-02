@@ -1,0 +1,32 @@
+# Fantástico Laberinto
+
+![The Fantástico Laberinto title screen](screenshot.png)
+
+*Fantástico Laberinto* ("Fantastic Labyrinth") is the game I wrote as my final project for
+Programming I at the Instituto Tecnológico de Morelia in 1998. It took months of demos to
+convince a few professors I had written it. I made the artwork together with Cesar Manuel
+Romero Carmona, my friend from high school.
+
+On Tuuron, a small planet with three moons, a false wizard named Hantrox stole the four
+elemental gems that keep it alive and turned the labyrinth's people into their guardians.
+You have three years left to put the gems back.
+
+Under the art it is one C file, `JUEGO.CPP` (*juego* means game), of 3,189 lines: VESA mode
+`101h` (640 by 480, 256 colors) with 64K bank switching by hand in real mode, its own keyboard
+and timer interrupt handlers, palette fades through the VGA DAC, and raw 640x480 images with
+their palette appended.
+
+![The main menu backdrop](menu.png)
+
+## Run it
+
+With [DOSBox Staging](https://www.dosbox-staging.org): `dosbox --set "dosbox machine=svga_s3" JUEGO.EXE`, then click *Iniciar Juego*
+(start game). The game needs a mouse for its menus; arrows move the hero, `Enter` attacks.
+
+## Read more
+
+[Fantástico Laberinto](https://kronuz.github.io/projects/early-work/flab/) on my blog.
+
+Part of my [early work](https://kronuz.github.io/projects/early-work/), the projects from my first website, recovered from an old backup.
+
+Released under the MIT license, see `LICENSE`.
