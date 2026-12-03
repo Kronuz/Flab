@@ -15,10 +15,6 @@ Under the art it is one C file, `JUEGO.CPP` (*juego* means game), of 3,189 lines
 and timer interrupt handlers, palette fades through the VGA DAC, and raw 640x480 images with
 their palette appended.
 
-![The main menu backdrop](menu.png)
-
-![The Fantástico Laberinto title screen](screenshot.png)
-
 ## Run it
 
 With [DOSBox Staging](https://www.dosbox-staging.org): `dosbox --set "dosbox machine=svga_s3" JUEGO.EXE`, then click *Iniciar Juego*
