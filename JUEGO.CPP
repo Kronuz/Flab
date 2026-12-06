@@ -218,6 +218,8 @@ void cancela_ruta(void);
 void cambia_vision(char personaje);
 void renova_sprites(void);
 void Ayuda(void);
+void Musica(void);
+void ApagaAudio(void);
 /* Funcion interrupcion para la antigua interrupcion del reloj             */
 void interrupt ( *Old_Isr_1Ch)(...);
 /* Funcion interrupcion para la antigua interrupcion del teclado           */
@@ -468,7 +470,7 @@ void PutTxt(char *texto,int xplus,int yplus, char color, char fondo, char donde)
    para hacer una pausa de tiempo                                          */
 void timer(int ticks) {
   unsigned int ahora=iq_hit;
-  while((unsigned int)(iq_hit-ahora)<ticks);
+  while((unsigned int)(iq_hit-ahora)<ticks) Musica();
 }
 /* Funcion que desactiva el raton  */
 void MouseOff(void) {
@@ -614,7 +616,7 @@ char r, g, b, q;
 void CapturaPantalla(void);
 void MouseStuff(void) {
 CapturaPantalla();
-
+Musica();
 if((MOUSE_ACTIVO)&&(MOUSE)) {
   unsigned int offs;
   unsigned int bank;
@@ -1138,6 +1140,90 @@ char Enemigo(int x, int y) {
     return objeto-99;
   return 0;
 }
+/* AdLib: dos canales para musica y uno para los efectos. */
+char opl, silencio, compas, efecto_activo, paso_efecto;
+unsigned int p_nota, p_efecto;
+
+void OPL(int registro, int valor) {
+  int i;
+  outportb(0x388,registro);
+  for(i=0;i<6;i++) inportb(0x388);
+  outportb(0x389,valor);
+  for(i=0;i<35;i++) inportb(0x388);
+}
+void InitAudio(void) {
+  int i,estado,estado2;
+  OPL(4,0x60);
+  OPL(4,0x80);
+  estado=inportb(0x388)&0xE0;
+  OPL(2,0xFF);
+  OPL(4,0x21);
+  for(i=0;i<256;i++) inportb(0x388);
+  estado2=inportb(0x388)&0xE0;
+  OPL(4,0x60);
+  OPL(4,0x80);
+  opl=(estado==0&&estado2==0xC0);
+  if(!opl) return;
+  OPL(1,0x20);
+  OPL(0xBD,0);
+  for(i=0;i<3;i++) {
+    OPL(0x20+i,i==2?0x02:0x22);
+    OPL(0x23+i,0x21);
+    OPL(0x40+i,i==2?0x17:0x28);
+    OPL(0x43+i,i==0?0x19:i==1?0x20:0x13);
+    OPL(0x60+i,0xC4);
+    OPL(0x63+i,0xD4);
+    OPL(0x80+i,0x25);
+    OPL(0x83+i,0x46);
+    OPL(0xE0+i,0);
+    OPL(0xE3+i,0);
+    OPL(0xC0+i,i==2?8:4);
+  }
+}
+void Nota(char canal, char nota) {
+  const unsigned int frecuencia[12]={343,363,385,408,432,458,485,514,544,577,611,647};
+  unsigned int f;
+  OPL(0xB0+canal,0);
+  if(nota) {
+    f=frecuencia[nota%12]+((nota/12)<<10);
+    OPL(0xA0+canal,f&255);
+    OPL(0xB0+canal,0x20+(f>>8));
+  }
+}
+void ApagaAudio(void) {
+  if(opl) { Nota(0,0); Nota(1,0); Nota(2,0); }
+}
+void Sonido(char efecto) {
+  if(opl&&!silencio) {
+    efecto_activo=efecto;
+    paso_efecto=0;
+    p_efecto=iq_hit-5;
+  }
+}
+void Musica(void) {
+  static const char melodia[32]={
+    45,0,48,52,50,48,43,0, 45,0,48,55,53,52,50,0,
+    45,0,52,57,55,52,48,0, 50,48,46,43,48,0,45,0
+  };
+  static const char bajo[8]={21,19,21,22,21,17,22,21};
+  static const char efectos[7][4]={
+    {0,0,0,0},{47,35,24,0},{36,30,18,0},{43,36,29,0},
+    {40,35,28,0},{48,52,57,0},{36,43,0,0}
+  };
+  if(!opl||silencio) return;
+  if((unsigned int)(iq_hit-p_nota)>=18) {
+    p_nota=iq_hit;
+    Nota(0,melodia[compas]);
+    if(!(compas&3)) Nota(1,bajo[compas>>2]);
+    compas=(compas+1)&31;
+  }
+  if(efecto_activo&&(unsigned int)(iq_hit-p_efecto)>=5) {
+    p_efecto=iq_hit;
+    Nota(2,efectos[efecto_activo][paso_efecto++]);
+    if(paso_efecto==4) efecto_activo=0;
+  }
+}
+
 void golpea(char personaje, char tipo, char reset);
 void Combate(char atacante, char victima) {
   tipos &a=sinf[atacante], &v=sinf[victima];
@@ -1154,7 +1240,7 @@ void Combate(char atacante, char victima) {
   if((unsigned int)(iq_hit-p_hit[atacante])<(atacante?(a.tipo==4?25:34):15)) return;
   p_hit[atacante]=iq_hit;
   golpea(atacante,1,0);
-
+  Sonido(atacante?2:1);
   dano=atacante?(a.tipo==4?7:4):sinf_0_powr/9;
   if(dano<1) dano=1;
   if(!atacante&&key_table[INDEX_TAB]) dano=v.energia;
@@ -1172,10 +1258,10 @@ void Combate(char atacante, char victima) {
     v.energia=0;
     v.existe=2;
     sinf[0].chase=0;
-
+    Sonido(3);
   }
   else {
-
+    Sonido(4);
     a.chase=0;
     if(sinf_0_vidas>0) sinf_0_vidas--;
     if(!sinf_0_vidas) { v.energia=0; opciones_muerto(); }
@@ -1336,7 +1422,7 @@ void mov_sprites(char reset) {
          fondo_indice[((y&1)<<2)+(x&3)]=-1;
          PutSprite(75,x,y,1,32);
          renova_sprites();
-
+         Sonido(5);
        }
      }
      else {
@@ -1614,7 +1700,7 @@ char Salida(char sala, int x, int y, char dir, char personaje) {
     stop=1;
     cancela_ruta();
     sinf[0].chase=0;
-
+    Sonido(6);
   }
   sinf[personaje].cuarto=destino;
   sinf[personaje].xx=sinf[personaje].xx_old=x;
@@ -2099,6 +2185,31 @@ print("Copyright(C) 1998.",207,332 ,GRIS-2,127,1);
   boton_pressed=0;
 }
 void Ayuda(void) {
+  char *fondo=(char *)malloc(352u*120);
+  int x,y;
+  if(!fondo) return;
+  EtiquetaOff();
+  MouseOff();
+  for(y=0;y<120;y++)
+    for(x=0;x<352;x++) {
+      fondo[y*352u+x]=GPVGA(x+144,y+180);
+      PPVGA(x+144,y+180,FONDO_ETIQUETA);
+    }
+  enmarca(144,180,496,300,1,4,1);
+  PutTxt("Como jugar",160,190,VERDE,0,1);
+  print("Flechas o clic: caminar.",160,216,BLANCO,127,1);
+  print("Clic derecho: parar. Enter: atacar.",160,230,BLANCO,127,1);
+  print("Cruza las salidas y encuentra las 4 gemas.",160,244,BLANCO,127,1);
+  print("F2: guardar. F3: cargar. M: sonido.",160,258,BLANCO,127,1);
+  print("Pulsa una tecla o haz clic para cerrar.",160,278,GRIS,127,1);
+  while(mb) { MouseStat(); Musica(); }
+  raw_key=0;
+  while(!raw_key&&!mb) { MouseStat(); Musica(); }
+  while(mb) { MouseStat(); Musica(); }
+  raw_key=0;
+  for(y=0;y<120;y++) CopiaVGA(144,y+180,fondo+y*352u,352);
+  free(fondo);
+  MouseOn();
 }
 void Guardar(void) {
   save_mapa("MAPA.SAV");
@@ -2120,6 +2231,12 @@ iq_etiqueta=0;
 }
 void procesa_comando(char tecla) {
 if(tecla) {
+  if(tecla==50) {  /* M */
+    silencio=!silencio;
+    if(silencio) ApagaAudio();
+    raw_key=0;
+    return;
+  }
   if(PANTALLA==P_PRINCIPAL) {
     if(tecla == 1) opciones();
     if(key_table[INDEX_CTRL] && tecla==24) opciones();   /* CTRL+O */
@@ -2328,7 +2445,7 @@ void main(void) {
  Old_Isr_09h = getvect(KEYBOARD_INT); /* Nos apoderamos de la interrupcion */
  setvect(KEYBOARD_INT, New_Key_Int);  /* 09h que corresponde al teclado.   */
  Speed_PC(SPEED);
-
+ InitAudio();
  InitBanks();
  InitButtons();
  FadeOut(9);
@@ -2346,7 +2463,7 @@ raw_key=0;            /* Espera una */
 while((!raw_key)&&(!mb)) {
   MouseStat();
   CapturaPantalla();
-
+  Musica();
 }
 SetMouse(320, 240);
 while(!NULL) {
@@ -2434,7 +2551,7 @@ if(!error) FadeOut(0);
  setvect(TIME_KEEPER_INT, Old_Isr_1Ch);
  /* devolvemos el control al 09h original:                                 */
  setvect(KEYBOARD_INT, Old_Isr_09h);
-
+ ApagaAudio();
  Speed_PC(0xFFFF);
  if(error) ERROR(error,0);
  exit(0);
