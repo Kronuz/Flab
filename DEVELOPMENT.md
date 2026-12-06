@@ -74,3 +74,11 @@ Eleven of the 84 enemies on the original map leave loot. An eligible enemy leave
 The game used to hide and restore the software cursor even when the lives indicator had nothing to draw. Overlapping sprites also hid it while erasing and repainting. Pixel writes now update the saved background under opaque cursor pixels, and screen reads see that background. The cursor updates once when its position or shape changes. The life markers and both energy bars redraw when their values change.
 
 A DOSBox fixture copied a scanline under the cursor across the 64 KiB VGA bank boundary. The cursor stayed visible, and moving it revealed the new pixels. An actor refresh left the cursor visible, and 12 updates with unchanged HUD values wrote zero pixels.
+
+### Forest colors and texture
+
+The first connected canopy used one green patch for all three tree types. The new renderer keeps the original crowns, berries, and trunks from `TREE.RAW`. It fills transparent pixels inside the connected outline with texture sampled from the matching tree, mixing in the neighboring type near a join.
+
+Matched DOSBox captures of rooms 7, 8, 12, and 19 preserved 193,608 opaque sprite pixels in connected stands. Those pixels show 36 palette entries, up from 17 in the previous renderer. All 336 shared edges in the sample have a solid center, and the 29 isolated trees match the previous captures pixel for pixel.
+
+In a matched run at 30,000 cycles with 512 KiB of video RAM, drawing and displaying all 25 rooms took 819 timer ticks before these two changes and 814 after. Free conventional memory after loading the graphics was 413,792 bytes before and 414,608 after.

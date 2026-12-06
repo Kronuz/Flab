@@ -944,49 +944,57 @@ void MuestraEquipo(void) {
       PPVGA(x+10,y+20,color);
     }
 }
-char EsArbol(int x, int y) {
+char Arbol(int x, int y) {
   char tipo;
   if(!EnCuarto(x,y)) return 0;
   tipo=fondo_encima[Celda(x,y)];
-  return tipo>=68&&tipo<=70;
+  return tipo>=68&&tipo<=70?tipo:0;
 }
-/* Recorta las esquinas de una copa continua segun sus vecinos. */
-char CopaBosque(char *dest, int x, int y, char variante) {
-  const char curva[16]={8,6,5,4,3,2,2,1,1,0,0,0,0,0,0,0};
-  const char entrante[16]={3,3,2,1,0,0,0,0,0,0,0,0,0,0,0,0};
-  const char perfil[16]={0,0,0,1,2,4,5,5,4,3,2,1,0,0,0,0};
-  char lados[2]={EsArbol(x-1,y),EsArbol(x+1,y)};
-  char filas[2]={EsArbol(x,y-1),EsArbol(x,y+1)};
-  int qx,qy,i,j,px,py,bx,by,tx,ty;
+/* Toma textura de la copa de cada especie para rellenar las uniones. */
+char HojaBosque(char especie, int x, int y) {
+  static const char tono[3]={219,18,145};
+  static const int origen[3]={2048+6*32+8,6*32+8,1024+12*32+8};
+  int tipo=especie-68;
+  char color=tree[origen[tipo]+((y&15)<<5)+(x&15)];
+  if(!tipo) return color&&color!=81?color:tono[tipo];
+  if(tipo==1&&color>=18&&color<=24) return color;
+  if(tipo==2&&color>=144&&color<=152) return color;
+  return tono[tipo];
+}
+/* Las copas originales se conservan. El sotobosque une sus bordes. */
+char CopaBosque(char *dest, int x, int y, char especie, char variante) {
+  static const char curva[16]={8,6,5,4,3,2,2,1,1,0,0,0,0,0,0,0};
+  static const char entrante[16]={3,3,2,1,0,0,0,0,0,0,0,0,0,0,0,0};
+  static const char perfil[16]={0,0,0,1,2,4,5,5,4,3,2,1,0,0,0,0};
+  char lados[2]={Arbol(x-1,y),Arbol(x+1,y)};
+  char filas[2]={Arbol(x,y-1),Arbol(x,y+1)};
+  int qx,qy,i,j,px,py,bx,by,dx,dy,ruido;
   int ox=x*11+y*5+variante,oy=x*7+y*13;
-  int cx=3+(ox&3),cy=3+(oy&3),xx,yy;
-  char color,sombra,dentro,copa;
+  char color,sombra,opaco,dentro,vecino;
   if(!(lados[0]||lados[1]||filas[0]||filas[1])) return 0;
+  char *copa=SpriteFijo(especie,variante,dx,dy,sombra,opaco);
   for(qy=0;qy<2;qy++)
     for(qx=0;qx<2;qx++) {
-      dentro=lados[qx]&&filas[qy]&&!EsArbol(x+2*qx-1,y+2*qy-1);
+      dentro=lados[qx]&&filas[qy]&&!Arbol(x+2*qx-1,y+2*qy-1);
       for(j=0;j<16;j++) {
         bx=lados[qx]?0:3+perfil[j];
         if(!lados[qx]&&!filas[qy]) bx+=curva[j];
         if(dentro) bx=entrante[j];
         py=qy?31-j:j;
-        ty=6+((oy+py)&15);
-        yy=py-cy;
-        for(i=bx;i<16;i++) {
-          by=filas[qy]?0:3+perfil[i];
-          if(j<by) continue;
+        for(i=0;i<16;i++) {
           px=qx?31-i:i;
-          tx=8+((ox+px)&15);
-          color=tree[(ty<<5)+tx];
-          if(color<19||color>24) color=21;
-          sombra=2;
-          xx=px-cx;
-          if((unsigned int)xx<22&&(unsigned int)yy<22) {
-            copa=tree[(((yy*3)>>1)<<5)+((xx*3)>>1)];
-            if(copa>=19&&copa<=24) sombra=copa<22?1:0;
+          color=copa[py*dy+px*dx];
+          if(!color) {
+            by=filas[qy]?0:3+perfil[i];
+            if(i<bx||j<by) continue;
+            vecino=especie;
+            unsigned int grano=((ox+px)*101u)^((oy+py)*113u);
+            ruido=(grano^(grano>>5))&15;
+            if(lados[qx]&&i<6&&ruido<8-i) vecino=lados[qx];
+            if(filas[qy]&&j<6&&ruido>=8+j) vecino=filas[qy];
+            color=HojaBosque(vecino,ox+px,oy+py);
           }
-          if((bx&&i<bx+2)||(by&&j<by+2)) sombra+=qy?2:1;
-          dest[(py<<5)+px]=color-sombra;
+          dest[(py<<5)+px]=color;
         }
       }
     }
@@ -1013,8 +1021,12 @@ char *FondoCelda(int x, int y) {
     CapaFondo(dest,Capa(cuarto_activo,x,y),variante&1);
     if(variante&4) CapaFondo(dest,71,(variante>>3)&1);
     if(fondo_encima[indice]>=ELIXIR+36) CapaObjeto(dest,fondo_encima[indice]-36);
-    else if(!EsArbol(x,y)||!CopaBosque(dest,x,y,variante))
-      CapaFondo(dest,fondo_encima[indice],(variante>>1)&1);
+    else {
+      char especie=Arbol(x,y);
+      char reflejo=(variante>>1)&1;
+      if(!especie||!CopaBosque(dest,x,y,especie,reflejo))
+        CapaFondo(dest,fondo_encima[indice],reflejo);
+    }
     fondo_indice[slot]=indice;
   }
   return dest;
