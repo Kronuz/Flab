@@ -66,3 +66,11 @@ A gear swap drops the previous piece in the cell the hero just vacated. That cel
 One tile took 28 updates in the boots test, 34 with an empty equipment slot, and 44 with the shackle. The veil draws alternating pixels of the hero's sprite and reduces the distance at which an enemy notices the hero.
 
 Eleven of the 84 enemies on the original map leave loot. An eligible enemy leaves its item on its occupied floor tile. Leaving a room or saving while a defeated enemy is still moving preserves the pending drop. Defeated actors and their loot use the same legacy map and save sizes.
+
+## December 6, 2026
+
+### Mouse cursor redraw
+
+The game used to hide and restore the software cursor even when the lives indicator had nothing to draw. Overlapping sprites also hid it while erasing and repainting. Pixel writes now update the saved background under opaque cursor pixels, and screen reads see that background. The cursor updates once when its position or shape changes. The life markers and both energy bars redraw when their values change.
+
+A DOSBox fixture copied a scanline under the cursor across the 64 KiB VGA bank boundary. The cursor stayed visible, and moving it revealed the new pixels. An actor refresh left the cursor visible, and 12 updates with unchanged HUD values wrote zero pixels.

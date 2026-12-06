@@ -170,8 +170,8 @@ signed int sinf_0_oldcuarto_yy;
 char nueva, salida_ruta, ultima_salida;                   /* Utilizada para saber si cambiar cuarto    */
 unsigned char current=0;      /* Indica que personaje se esta procesando   */
 static volatile char captura;
-char cambio, oldcambio;       /* Tipo de cursor de mouse, y                */
-int cursor, oldcursor;        /* posicion donde se encuentra el cursor     */
+char cambio;       /* Tipo de cursor de mouse, y                */
+int oldcursor;        /* posicion donde se encuentra el cursor     */
 char procesos, stop;          /* Variables para detener todo               */
 char dark;                    /* Grado de oscuridad en el cuarto           */
 int curbank;                  /* Banco de video activo              */
@@ -413,15 +413,35 @@ char far *PixelVGA(int x, int y) {
   if(bank!=curbank) ToBank(bank);
   return (char far *)MK_FP(0xA000,offs);
 }
+/* Al escribir bajo el cursor, cambia el fondo que se restaura al moverlo. */
+static int PixelCursor(int x, int y) {
+  unsigned int xx=x-mxk+mccx,yy=y-myk+mccy;
+  if(xx>=32||yy>=32) return -1;
+  int i=(yy<<5)+xx;
+  return v_mouse[oldcursor+i]?i:-1;
+}
 void PPVGA(int x, int y, char color) {
-  if((unsigned int)x<640&&(unsigned int)y<480)
-    *PixelVGA(x,y)=color;
+  if((unsigned int)x>=640||(unsigned int)y>=480) return;
+  if(MOUSE) {
+    int i=PixelCursor(x,y);
+    if(i>=0) {
+      v_mouse[3072+i]=color;
+      return;
+    }
+  }
+  *PixelVGA(x,y)=color;
 }
 char GPVGA(int x, int y) {
   if((unsigned int)x>=640||(unsigned int)y>=480) return 0;
-  return *PixelVGA(x,y);
+  int i=MOUSE?PixelCursor(x,y):-1;
+  return i>=0?v_mouse[3072+i]:*PixelVGA(x,y);
 }
 void CopiaVGA(int x, int y, char *pixels, unsigned int n) {
+  if(MOUSE&&(unsigned int)(y-myk+mccy)<32&&
+     x<mxk-mccx+32&&x+(int)n>mxk-mccx) {
+    for(unsigned int i=0;i<n;i++) PPVGA(x+i,y,pixels[i]);
+    return;
+  }
   char far *video=PixelVGA(x,y);
   unsigned int offs=FP_OFF(video);
   if(offs&&n>0u-offs) {
@@ -509,66 +529,37 @@ if(MOUSE_ACTIVO&&MOUSE) {
     if(v_mouse[(y<<5)+x+oldcursor])PPVGA(x+mxk-mccx,y+myk-mccy,v_mouse[(y<<5)+x+3072]);
 }
 }
-void MouseOn(void) {
-  unsigned int offs;
-  unsigned int bank;
-  unsigned int offi;
-  int x,y,xx,yy;
-  char colora,colorb;
-if(MOUSE_ACTIVO&&(!MOUSE)) {
+void DibujaCursor(void) {
+  int x,y,xx,yy,i;
+  char color;
+  char far *pixel;
+  mxk=mx;
+  myk=my;
+  oldcursor=cambio<<10;
+  for(y=0;y<32;y++)
+    for(x=0;x<32;x++) {
+      i=(y<<5)+x;
+      color=v_mouse[oldcursor+i];
+      if(!color) continue;
+      xx=mxk-mccx+x;
+      yy=myk-mccy+y;
+      if((unsigned int)xx>=640||(unsigned int)yy>=480) continue;
+      pixel=PixelVGA(xx,yy);
+      v_mouse[3072+i]=*pixel;
+      *pixel=color;
+    }
+  MOUSE=1;
+}
+void LeeMouse(void) {
   MouseStat();
   my_celda=my>>5;
   mx_celda=mx>>5;
-  mxk=mx;
-  myk=my;
-  cursor = cambio<<10;
-  oldcursor= cursor;
-/* En la siguiente parte se utilizara una mezcla entre el PPVGA y el GPVGA
-   para mejorar el rendimiento en velocidad */
-   for(y=0;y<32;y++)
-    for(x=0;x<32;x++)
-     if(v_mouse[(y<<5)+x+cursor]) {
-       colora=0;
-       colorb=v_mouse[(y<<5)+x+cursor];
-       yy=y+my-mccy;
-       xx=x+mx-mccx;
-       if((xx < 0||xx > 639)||(yy < 0||yy > 479)) goto skip;
-       bank = banks[yy<<1];
-       offi = banks[(yy<<1)+1];
-       asm {
-	 cli
-	 mov dx, bank
-	 mov bx, offi
-	 add bx, xx
-	 adc dx, 0
-	 mov offs, bx
-	 cmp dx, curbank
-	 je noc
-	 mov curbank, dx
-	 push 0x4F05
-	 pop ax	   /* Para el cambio de bancos en VESA */
-	 xor bx, bx
-	 int 0x10
-       }
-       noc:
-       asm {
-	push 0xA000
-	pop es
-	mov di, offs
-	mov al, [es:di]
-	mov colora, al
-	mov al, colorb
-	stosb
-	sti
-       }
-       skip:
-       v_mouse[(y<<5)+x+3072]=colora;
-     }
-     mxk = mx;
-     myk = my;
-
-MOUSE=1;
 }
+void MouseOn(void) {
+  if(MOUSE_ACTIVO&&!MOUSE) {
+    LeeMouse();
+    DibujaCursor();
+  }
 }
 /* Funcion que convierte en blanco y negro la pantalla                     */
 void ToGray(void) {
@@ -642,73 +633,16 @@ char r, g, b, q;
 /* Funcion para dibujar el mouse                                           */
 void CapturaPantalla(void);
 void MouseStuff(void) {
-CapturaPantalla();
-Musica();
-if((MOUSE_ACTIVO)&&(MOUSE)) {
-  unsigned int offs;
-  unsigned int bank;
-  unsigned int offi;
-  int x,y,xx,yy;
-  char colora, colorb;
-  MouseStat();
-  my_celda=my>>5;
-  mx_celda=mx>>5;
-  if(cambio!=oldcambio) {
-    MouseOff();
-    MouseOn();
-    oldcambio=cambio;
+  CapturaPantalla();
+  Musica();
+  if(MOUSE_ACTIVO&&MOUSE) {
+    LeeMouse();
+    if(mx!=mxk||my!=myk) EtiquetaOff();
+    if(mx!=mxk||my!=myk||oldcursor!=(cambio<<10)) {
+      MouseOff();
+      DibujaCursor();
+    }
   }
-  if((mx!=mxk)||(my!=myk)) {
-   EtiquetaOff();
-   for(y=0;y<32;y++)
-    for(x=0;x<32;x++)
-     if(v_mouse[(y<<5)+x+oldcursor])PPVGA(x+mxk-mccx,y+myk-mccy,v_mouse[(y<<5)+x+3072]);
-  cursor = cambio<<10;
-  oldcursor = cursor;
-
-/* En la siguiente parte se utilizara una mezcla entre el PPVGA y el GPVGA
-   para mejorar el rendimiento en velocidad */
-   for(y=0;y<32;y++)
-    for(x=0;x<32;x++)
-     if(v_mouse[(y<<5)+x+cursor]) {
-       colora=0;
-       colorb=v_mouse[(y<<5)+x+cursor];
-       yy=y+my-mccy;
-       xx=x+mx-mccx;
-       if((xx < 0||xx > 639)||(yy < 0||yy > 479)) goto skip;
-       bank = banks[yy<<1];
-       offi = banks[(yy<<1)+1];
-       asm {
-	 mov dx, bank
-	 mov bx, offi
-	 add bx, xx
-	 adc dx, 0
-	 mov offs, bx
-	 cmp dx, curbank
-	 je noc
-	 mov curbank, dx
-	 push 0x4F05
-	 pop ax	   /* Para el cambio de bancos en VESA */
-	 xor bx, bx
-	 int 0x10
-       }
-       noc:
-       asm {
-	push 0xA000
-	pop es
-	mov di, offs
-	mov al, [es:di]
-	mov colora, al
-	mov al, colorb
-	stosb
-       }
-       skip:
-       v_mouse[(y<<5)+x+3072]=colora;
-     }
-     mxk = mx;
-     myk = my;
-  }
- }
 }
 /* Funcion que guartda en un BMP tipo RAW la pantalla de video  */
 void save_BMP(char *nombre) {
@@ -841,14 +775,9 @@ void etiqueta(char *texto,int xplus,int yplus, char tipo) {
   static char buffer_txt[1280];
   static char buffer[1280];
   int y,x,xx,car=0,xxx;
-char UNMOUSE=0;
 if(tipo==1) {
 if(iq_etiqueta>30) {
  if(!ETIQUETA) {
-  if(((mx+9>=xplus)&&(mx<=xplus+160))&&((my+17>=yplus)&&(my<=yplus+8))) {
-   if(MOUSE) UNMOUSE=1;
-   MouseOff();
-  }
   ETIQUETA=1;
   oldx=xplus;
   oldy=yplus;
@@ -861,24 +790,18 @@ if(iq_etiqueta>30) {
   for(y = 0; y < 8;y++)
     for(x = 0; x < 160;x++)
       if(buffer_txt[((y<<7)+(y<<5))+x]) PPVGA(x+xplus,y+yplus,buffer_txt[((y<<7)+(y<<5))+x]);
- if(UNMOUSE) MouseOn();
  }
 }
 }
 if(tipo==2) {
  if(ETIQUETA) {
-  if(((mx+9>=xplus)&&(mx<=xplus+160))&&((my+17>=yplus)&&(my<=yplus+8))) {
-   if(MOUSE) UNMOUSE=1;
-   MouseOff();
-  }
   ETIQUETA=0;
   for(y = 0; y < 8;y++)
     for(x = 0; x < 160;x++)
-      if(buffer[((y<<7)+(y<<5))+x]) PPVGA(x+oldx,y+oldy,buffer[((y<<7)+(y<<5))+x]);
+      if(buffer_txt[((y<<7)+(y<<5))+x]) PPVGA(x+oldx,y+oldy,buffer[((y<<7)+(y<<5))+x]);
   for(y = 0; y < 8;y++)
     for(x = 0; x < 160;x++)
       buffer[((y<<7)+(y<<5))+x] = 0;
- if(UNMOUSE) MouseOn();
  }
 }
 
@@ -1013,15 +936,13 @@ void CapaObjeto(char *dest, char objeto) {
 }
 void MuestraEquipo(void) {
   int x,y;
-  char color,raton=MOUSE,equipo=Equipo();
-  MouseOff();
+  char color,equipo=Equipo();
   for(y=0;y<13;y++)
     for(x=0;x<13;x++) {
       color=equipo?PixelObjeto(equipo,x,y):0;
       if(!color) color=barra_fondo[((y+20)<<5)+x+10];
       PPVGA(x+10,y+20,color);
     }
-  if(raton) MouseOn();
 }
 char EsArbol(int x, int y) {
   char tipo;
@@ -1105,16 +1026,12 @@ void CopiaCelda(int x, int y) {
 }
 void PutSprite(unsigned char tipo, int xx, int yy,char donde, char celda) {
   int x,y,dx,dy,px=xx*celda,py=yy*celda;
-  char sombra,opaco,color,UNMOUSE=0,UNETIQUETA=0;
+  char sombra,opaco,color,UNETIQUETA=0;
   char *ptr=SpriteFijo(tipo,rand()%2,dx,dy,sombra,opaco);
   if(tipo!=75&&!ptr) return;
   if(ETIQUETA&&mx+160>=px&&mx<=px+32&&my-2>=py&&my-10<=py+32) {
     UNETIQUETA=1;
     EtiquetaOff();
-  }
-  if(MOUSE&&mx+26>=px&&mx-6<px+32&&my+24>=py&&my-8<py+32) {
-    UNMOUSE=1;
-    MouseOff();
   }
   if(tipo==75) {
     if(donde&&EnCuarto(xx,yy)) CopiaCelda(xx,yy);
@@ -1124,7 +1041,6 @@ void PutSprite(unsigned char tipo, int xx, int yy,char donde, char celda) {
       color=ptr[y*dy+x*dx];
       if(opaco||color) PutPixel(px+x,py+y,color-sombra,donde);
     }
-  if(UNMOUSE) MouseOn();
   if(UNETIQUETA) EtiquetaOn(mx,my-10);
 }
 /* Los dos personajes comparten sus dibujos base con S2 y S3. */
@@ -1158,7 +1074,6 @@ char *FormaActor(char *origen, char tipo, char slot) {
 int movil(int x_old, int y_old, int xx, int yy,
 	  char far *tipo, char far *oldtipo, char split, char oldsplit, char paleta, char actor) {
 int x,y,nx,ny;
-char UNMOUSE=0;
 char UNETIQUETA=0;
 char color,clase=sinf[actor].tipo,velo=!actor&&Equipo()==VELO;
 char reluce=herido[actor]&&(unsigned int)(iq_hit-p_herida[actor])<9;
@@ -1174,11 +1089,6 @@ if(oldsplit) oldtipo+=31;
      (((mx+160>=x_old)&&(mx-6<x_old+32))&&(((my-10)+8>=y_old)&&((my-10)<=y_old+32)))) {
     if(ETIQUETA) UNETIQUETA=1;
     EtiquetaOff();
-  }
-  if((((mx+26>=xx)&&(mx-6<xx+32))&&((my+24>=yy)&&(my-8<yy+32))) ||
-    (((mx+26>=x_old)&&(mx-6<x_old+32))&&((my+24>=y_old)&&(my-8<y_old+32)))) {
-   if(MOUSE) UNMOUSE=1;
-   MouseOff();
   }
  for(y=0;y<32;y++)
    for(x=0;x<32;x++) {
@@ -1200,7 +1110,6 @@ if(oldsplit) oldtipo+=31;
        PPVGA(xx+x,yy+y,color);
      }
    }
- if(UNMOUSE) MouseOn();
  if(UNETIQUETA) EtiquetaOn(mx,my-10);
  return(0);
 }
@@ -1834,30 +1743,17 @@ void cambia_vision(char current) {
 }
 /* Funcion para poner en la pantalla las vidas que quedan */
 void show_vidas(char vidas,char reset) {
- static char oldvidas=0;
-if(!reset) {
- int xx,yy;
- char vida1=239;
- char vida2=239;
- char vida3=239;
- char UNMOUSE=0;
- if(MOUSE) UNMOUSE=1;
- MouseOff();
- if(vidas>=3) vida3=191;
- if(vidas>=2) vida2=191;
- if(vidas>=1) vida1=191;
- if(oldvidas!=vidas) {
- oldvidas=vidas;
- for(yy=0;yy<3;yy++)
-   for(xx=0;xx<3;xx++) {
-   PPVGA(xx+8,yy+175,vida1);
-   PPVGA(xx+16,yy+175,vida2);
-   PPVGA(xx+24,yy+175,vida3);
-   }
- }
- if(UNMOUSE) MouseOn();
-}
-else oldvidas=0;
+  static int anterior=-1;
+  int xx,yy,i;
+  if(reset) {
+    anterior=-1;
+    return;
+  }
+  if(anterior==vidas) return;
+  anterior=vidas;
+  for(i=0;i<3;i++)
+    for(yy=0;yy<3;yy++)
+      for(xx=0;xx<3;xx++) PPVGA(xx+8+8*i,yy+175,vidas>i?191:239);
 }
 /* funcion para matar al heroe  */
 void ajusta_sprites(void) {
@@ -1924,16 +1820,10 @@ char Salida(char sala, int x, int y, char dir, char personaje) {
 
 void PutBoton(int x, int y, char tipo, char donde){
  int xx, yy, apagado=0;
- char UNMOUSE=0;
-  if(((mx+9>=x)&&(mx<=x+19))&&((my+17>=y)&&(my<=y+18))) {
-   if(MOUSE) UNMOUSE=1;
-   MouseOff();
-  }
  if(tipo==0) apagado=342;
    for(yy=0;yy<18;yy++)
      for(xx=0;xx<19;xx++)
        if(botones[(((yy<<4)+(yy<<1)+yy)+xx)+apagado]) PutPixel(xx+x,yy+y, botones[(((yy<<4)+(yy<<1)+yy)+xx)+apagado], donde);
- if(UNMOUSE) MouseOn();
 }
 void cortina(void) {
 int xx, yy;
@@ -2513,15 +2403,10 @@ void barra(unsigned char tipo, unsigned char energia) {
  int xplus=7;
  char suma;
  char color=190;
- char UNMOUSE=0;
  if(energia>22) color=189;
  if(energia>44) color=188;
  if(energia>66) color=187;
  if(tipo) xplus=20;
- if(((mx+9>=xplus)&&(mx<=xplus+6))&&((my+17>=yplus)&&(my<=yplus+113))) {
-   if(MOUSE) UNMOUSE=1;
-   MouseOff();
- }
 
  for(yy=0;yy<113;yy++)
    for(xx=0;xx<6;xx++) {
@@ -2530,32 +2415,21 @@ void barra(unsigned char tipo, unsigned char energia) {
      if(yy<113-energia) PPVGA(xx+xplus,yy+yplus,239);
      else PPVGA(xx+xplus,yy+yplus,color+suma);
    }
- if(UNMOUSE) MouseOn();
 }
 void energia(char personaje, char reset) {
- static char oldenergia=0;
- static char oldenergia_0=0;
-if(PANTALLA!=P_MAIN) {
-if(!reset) {
- if(!personaje) {
-   if(oldenergia_0!=sinf[0].energia) {
-     barra(0,sinf[0].energia);
-     oldenergia_0=sinf[0].energia;
-   }
- }
- else {
-   if(oldenergia!=sinf[personaje].energia) {
-     barra(1,sinf[personaje].energia);
-     oldenergia=sinf[personaje].energia;
-   }
- }
-}
-else {
-  if(reset==2) barra(1,0);
-  oldenergia_0=0;
-  oldenergia=0;
-}
-}
+  static int anterior[2]={-1,-1};
+  int tipo,valor;
+  if(PANTALLA==P_MAIN) return;
+  if(reset==1) {
+    anterior[0]=anterior[1]=-1;
+    return;
+  }
+  tipo=personaje!=0||reset==2;
+  valor=reset==2?0:sinf[personaje].energia;
+  if(anterior[tipo]!=valor) {
+    anterior[tipo]=valor;
+    barra(tipo,valor);
+  }
 }
 void IO_check(void) {
   static char botones_mouse;
