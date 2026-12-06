@@ -167,6 +167,7 @@ int mxk=0,myk=0,mbk;          /* posicion del mouse y sus botones          */
 int mx_celda,my_celda;        /* Posicion del mouse en celdas de 32x32     */
 volatile int raw_key;                  /* Estado del teclado                        */
  /* Tabla de estado de las flechas, CTRL, ALT y TAB                        */
+volatile char eje_horizontal;
 volatile int key_table[7] = {0,0,0,0,0,0,0};
 char MOUSE_ACTIVO=0;          /* es != 0 si el mouse esta instalado        */
 char MOUSE=0;                 /* es != 0 si el mouse esta activo           */
@@ -753,15 +754,19 @@ static int oldraw_key;        /* Antiguo estado del teclado                */
 		     break;
 
     case MAKE_UP:    /* Se presiona hacia arriba */
+		     if(!key_table[INDEX_UP]) eje_horizontal=0;
 		     key_table[INDEX_UP] = 1;
 		     break;
     case MAKE_DOWN:  /* Se presiona hacia abajo */
+		     if(!key_table[INDEX_DOWN]) eje_horizontal=0;
 		     key_table[INDEX_DOWN] = 1;
 		     break;
     case MAKE_RIGHT: /* Se presiona derecha     */
+		     if(!key_table[INDEX_RIGHT]) eje_horizontal=1;
 		     key_table[INDEX_RIGHT] = 1;
 		     break;
     case MAKE_LEFT:  /* Se presiona izquierda   */
+		     if(!key_table[INDEX_LEFT]) eje_horizontal=1;
 		     key_table[INDEX_LEFT] = 1;
 		     break;
     case MAKE_CTRL:  /* Se presiona CTRL        */
@@ -1114,11 +1119,7 @@ char libre(char sala, int x, int y, char personaje) {
          (!personaje&&objeto>=80&&objeto<=83);
 }
 char PasoLibre(char sala, int x, int y, char dir, char personaje) {
-  int dx=dir_x[dir], dy=dir_y[dir];
-  if(!libre(sala,x+dx,y+dy,personaje)) return 0;
-  /* Hay pasos diagonales entre paredes en el mapa original. */
-  return !dx||!dy||((unsigned char)Objeto(sala,x+dx,y)<99&&
-                    (unsigned char)Objeto(sala,x,y+dy)<99);
+  return (dir&1)&&libre(sala,x+dir_x[dir],y+dir_y[dir],personaje);
 }
 int Heuristica(int x, int y, int tx, int ty, char vecino) {
   int dx=abs(x-tx), dy=abs(y-ty);
@@ -1126,7 +1127,7 @@ int Heuristica(int x, int y, int tx, int ty, char vecino) {
     if(dx) dx--;
     if(dy) dy--;
   }
-  return dx>dy?10*dx+4*dy:10*dy+4*dx;
+  return dx+dy;
 }
 /* A* comparte su espacio de trabajo entre el heroe y los enemigos. */
 int BuscaRuta(char personaje, int tx, int ty, char vecino, char *camino) {
@@ -1159,11 +1160,11 @@ int BuscaRuta(char personaje, int tx, int ty, char vecino, char *camino) {
       }
       return camino?largo:primero;
     }
-    for(dir=1;dir<=8;dir++) {
+    for(dir=1;dir<=7;dir+=2) {
       if(!PasoLibre(sala,x,y,dir,personaje)) continue;
       xx=x+dir_x[dir]; yy=y+dir_y[dir];
       siguiente=Celda(xx,yy);
-      nuevo=costo[indice]+((dir&1)?10:14);
+      nuevo=costo[indice]+1;
       if(nuevo<costo[siguiente]) {
         if(costo[siguiente]==32767) abiertos[n++]=siguiente;
         costo[siguiente]=nuevo;
@@ -1340,7 +1341,7 @@ void seguir_heroe(char curr) {
   if((e.tipo==3&&(lejos<=3||reciente))||(e.tipo==2&&reciente&&e.energia<25)) {
     e.chase=0;
     mejor=Heuristica(x,y,xx,yy,0);
-    for(k=1;k<=8;k++) {
+    for(k=1;k<=7;k+=2) {
       if(!PasoLibre(e.cuarto,x,y,k,curr)) continue;
       n=Heuristica(x+dir_x[k],y+dir_y[k],xx,yy,0);
       if(n>mejor) { mejor=n; dir=k; }
@@ -1354,7 +1355,7 @@ void seguir_heroe(char curr) {
   }
   else {
     e.chase=0;
-    if(rand()%12==0) dir=1+rand()%8;
+    if(rand()%12==0) dir=1+2*(rand()%4);
   }
   if(dir&&PasoLibre(e.cuarto,x,y,dir,curr)) Destino(curr,dir);
 }
@@ -2436,8 +2437,12 @@ void IO_check(void) {
   if(x||y) {
     cancela_ruta();
     h.chase=0;
-    for(teclado=1;teclado<8;teclado++)
-      if(dir_x[teclado]==x&&dir_y[teclado]==y) break;
+    if(x&&y) {
+      if(eje_horizontal) y=0;
+      else x=0;
+    }
+    if(x) teclado=x>0?3:7;
+    else teclado=y>0?5:1;
   }
   if(mb||h.proceso) iq_heroe=0;
   if(!h.proceso) {
@@ -2784,6 +2789,18 @@ void reserva_memoria(void) {
  if(!(logo = (char *)malloc(16384)))ERROR(1,17);    /* Logo del ITM (128x128) */
 
 }
+/* Abre los mismos pasos en las partidas guardadas antes del cambio. */
+void abre_pasajes(void) {
+  const char pasos[][4]={
+     {1,4,9,2}, {2,16,8,33}, {7,14,4,32}, {13,13,4,33},
+     {18,4,5,8}, {22,2,13,33}, {22,5,10,32}, {23,12,12,33}
+  };
+  int i;
+  for(i=0;i<sizeof(pasos)/sizeof(pasos[0]);i++) {
+    char &objeto=Objeto(pasos[i][0],pasos[i][1],pasos[i][2]);
+    if(objeto==pasos[i][3]) objeto=0;
+  }
+}
 /* Funcion para abrir un juego deseado */
 void abre_mapa(char *filename) {
 FILE *archivo;
@@ -2799,6 +2816,7 @@ if(fread(mapa,Cuarto(NUM_CUARTOS),1,archivo)!=1||
    fread(&sinf_0_powr,sizeof(sinf_0_powr),1,archivo)!=1||
    fread(gemas,sizeof(gemas),1,archivo)!=1||
    cuarto_activo>=NUM_CUARTOS) Termina(4);
+abre_pasajes();
 nuevocuarto=sinf_0_oldcuarto=cuarto_activo;
 ultima_salida=0;
 fclose(archivo);
