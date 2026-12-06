@@ -924,6 +924,54 @@ void CapaFondo(char *dest, unsigned char tipo, char variante) {
       if(opaco||color) dest[(y<<5)+x]=color-sombra;
     }
 }
+char EsArbol(int x, int y) {
+  char tipo;
+  if(!EnCuarto(x,y)) return 0;
+  tipo=fondo_encima[Celda(x,y)];
+  return tipo>=68&&tipo<=70;
+}
+/* Recorta las esquinas de una copa continua segun sus vecinos. */
+char CopaBosque(char *dest, int x, int y, char variante) {
+  const char curva[16]={8,6,5,4,3,2,2,1,1,0,0,0,0,0,0,0};
+  const char entrante[16]={3,3,2,1,0,0,0,0,0,0,0,0,0,0,0,0};
+  const char perfil[16]={0,0,0,1,2,4,5,5,4,3,2,1,0,0,0,0};
+  char lados[2]={EsArbol(x-1,y),EsArbol(x+1,y)};
+  char filas[2]={EsArbol(x,y-1),EsArbol(x,y+1)};
+  int qx,qy,i,j,px,py,bx,by,tx,ty;
+  int ox=x*11+y*5+variante,oy=x*7+y*13;
+  int cx=3+(ox&3),cy=3+(oy&3),xx,yy;
+  char color,sombra,dentro,copa;
+  if(!(lados[0]||lados[1]||filas[0]||filas[1])) return 0;
+  for(qy=0;qy<2;qy++)
+    for(qx=0;qx<2;qx++) {
+      dentro=lados[qx]&&filas[qy]&&!EsArbol(x+2*qx-1,y+2*qy-1);
+      for(j=0;j<16;j++) {
+        bx=lados[qx]?0:3+perfil[j];
+        if(!lados[qx]&&!filas[qy]) bx+=curva[j];
+        if(dentro) bx=entrante[j];
+        py=qy?31-j:j;
+        ty=6+((oy+py)&15);
+        yy=py-cy;
+        for(i=bx;i<16;i++) {
+          by=filas[qy]?0:3+perfil[i];
+          if(j<by) continue;
+          px=qx?31-i:i;
+          tx=8+((ox+px)&15);
+          color=tree[(ty<<5)+tx];
+          if(color<19||color>24) color=21;
+          sombra=2;
+          xx=px-cx;
+          if((unsigned int)xx<22&&(unsigned int)yy<22) {
+            copa=tree[(((yy*3)>>1)<<5)+((xx*3)>>1)];
+            if(copa>=19&&copa<=24) sombra=copa<22?1:0;
+          }
+          if((bx&&i<bx+2)||(by&&j<by+2)) sombra+=qy?2:1;
+          dest[(py<<5)+px]=color-sombra;
+        }
+      }
+    }
+  return 1;
+}
 char *FondoCelda(int x, int y) {
   int indice=Celda(x,y), slot=((y&1)<<2)+(x&3);
   char *dest=fondo_cache+(slot<<10);
@@ -944,7 +992,8 @@ char *FondoCelda(int x, int y) {
         }
     CapaFondo(dest,Capa(cuarto_activo,x,y),variante&1);
     if(variante&4) CapaFondo(dest,71,(variante>>3)&1);
-    CapaFondo(dest,fondo_encima[indice],(variante>>1)&1);
+    if(!EsArbol(x,y)||!CopaBosque(dest,x,y,variante))
+      CapaFondo(dest,fondo_encima[indice],(variante>>1)&1);
     fondo_indice[slot]=indice;
   }
   return dest;
