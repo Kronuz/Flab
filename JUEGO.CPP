@@ -70,14 +70,16 @@
  #define B_ABOUT 8
  #define B_RESTART 9
 /* Constantes:                                                             */
-#define MEM_NEEDED 525           /* Memoria que el programa necesita para  */
-#define REAL_MEM_NEEDED 493776l  /* Ejecutarse.                            */
 #define SPEED 0x4DAE          /* Velocidad del programa:                   */
 			      /* El chip de reloj en la computadora es     */
 			      /* de una velocidad de: 1.19318Mhz =>        */
 			      /* 1.19318Mhz / SPEED = ciclos por segundo   */
 			      /* o 119318Hz / SPEED = coclos por segundo   */
 #define MAX_GUYS 100          /* No. Maximo de sprites totales <155        */
+#define ANCHO_CUARTO 19
+#define ALTO_CUARTO 15
+#define CELDAS (ANCHO_CUARTO*ALTO_CUARTO)
+#define TAM_CUARTO (6+2*CELDAS)
 #define NUM_CUARTOS 25        /* Ahora son 25 cuartos      del 0 al 24     */
 #define CUARTO_INICIAL 12     /* Ahora es el cuarto 12     del 0 al 24     */
 #define HEROE_X_INICIAL 10    /* Lugar inicial del jugador principal en X  */
@@ -202,11 +204,19 @@ char font[256][16];           /* Arreglo de un tipo de fuente              */
  char *v_mouse;
  char *logo;
 
-char far *v_buffer1;
-char far *v_buffer2;          /* Buffer para la pantalla virtual dividido  */
-char far *v_buffer3;          /* en cinco segmentos (bancos)               */
-char far *v_buffer4;
-char far *v_buffer5;
+char *barra_fondo;
+char *fondo_cache;
+char piso, fondo_encima[CELDAS], fondo_variante[CELDAS];
+int fondo_indice[8];
+
+#define Cuarto(c) ((c)*TAM_CUARTO)
+#define Celda(x,y) ((y)*ANCHO_CUARTO+(x)-1)
+#define Capa(c,x,y) mapa[Cuarto(c)+6+2*Celda(x,y)]
+
+char *FondoCelda(int x, int y);
+void dibuja_cuarto(void);
+void restaura_cuarto(void);
+
 /* Funcion interrupcion para la antigua interrupcion del reloj             */
 void interrupt ( *Old_Isr_1Ch)(...);
 /* Funcion interrupcion para la antigua interrupcion del teclado           */
@@ -233,6 +243,7 @@ void ERROR(int err, int n) {
   switch(err) {
     case 1  : printf("\nERROR: No hay memoria: %d!", n); break;
     case 2  : printf("\nERROR: 1 - %d", n); break;
+    case 4  : printf("\nERROR: Archivo de juego incompleto o no encontrado"); break;
     case 3  : printf("\nERROR: Tarjeta de video no soportada"); break;
     default : printf("\nError desconocido"); break;
   }
@@ -380,41 +391,29 @@ char GPVGA(int x, int y) {
   if((unsigned int)x>=640||(unsigned int)y>=480) return 0;
   return *PixelVGA(x,y);
 }
-char *BancoVirtual(unsigned int banco) {
-  if(banco==0) return v_buffer1;
-  if(banco==1) return v_buffer2;
-  if(banco==2) return v_buffer3;
-  if(banco==3) return v_buffer4;
-  return v_buffer5;
-}
-char *PixelVirtual(int x, int y) {
-  unsigned int fila=banks[y*2+1], offs=fila+x;
-  return BancoVirtual(banks[y*2]+(offs<fila))+offs;
-}
-void SplitToVGA(void) {
-  char far *video=(char far *)MK_FP(0xA000,0);
-  char far *ultimo=(char far *)MK_FP(0xA000,0xFFFF);
-  int banco;
-  WaitRetrace();
-  for(banco=0;banco<4;banco++) {
-    ToBank(banco);
-    memcpy(video,BancoVirtual(banco),65535u);
-    *ultimo=BancoVirtual(banco)[65535u];
+void CopiaVGA(int x, int y, char *pixels, unsigned int n) {
+  char far *video=PixelVGA(x,y);
+  unsigned int offs=FP_OFF(video);
+  if(offs&&n>0u-offs) {
+    unsigned int parte=0u-offs;
+    memcpy(video,pixels,parte);
+    pixels+=parte;
+    n-=parte;
+    ToBank(curbank+1);
+    video=(char far *)MK_FP(0xA000,0);
   }
-  ToBank(4);
-  memcpy(video,v_buffer5,45056u);
-  energia(0,1);
-  show_vidas(0,1);
+  memcpy(video,pixels,n);
 }
 void PutPixel(int x, int y, char color, char donde) {
-  if((unsigned int)x>=640||(unsigned int)y>=480) return;
   if(donde) PPVGA(x,y,color);
-  else *PixelVirtual(x,y)=color;
+  else if((unsigned int)x<32&&(unsigned int)y<480)
+    barra_fondo[(y<<5)+x]=color;
 }
 char GetPixel(int x, int y, char donde) {
   if((unsigned int)x>=640||(unsigned int)y>=480) return 0;
   if(donde) return GPVGA(x,y);
-  return *PixelVirtual(x,y);
+  if(x<32) return barra_fondo[(y<<5)+x];
+  return FondoCelda(x>>5,y>>5)[((y&31)<<5)+(x&31)];
 }
 void print(char *texto,int xplus,int yplus, char color, char fondo, char donde) {
   char far *BIOSfont = (char far *)0xF000FA6EL;
@@ -869,126 +868,109 @@ if(tipo==0) {
 }
 
 /* Funcion para dibujar un sprite en xx, yy                                  */
-int PutSprite(unsigned char tipo, int xx, int yy,char donde, char celda) {
-int x,y,q;
-int offs;
-char UNMOUSE=0;
-char UNETIQUETA=0;
-if(tipo==0) return(1);
-if(celda==32) {
- xx<<=5;
- yy<<=5;
+/* Selecciona la imagen y sus reflejos una vez por celda. */
+char *SpriteFijo(unsigned char tipo, char variante, int &dx, int &dy,
+                 char &sombra, char &opaco) {
+  char *ptr=0;
+  dx=1; dy=32; sombra=0; opaco=0;
+  if(tipo>=1&&tipo<=15) {
+    int cuadro=tipo;
+    sombra=dark;
+    switch(tipo) {
+      case 3:  if(!variante) { cuadro=11; dy=-32; } break;
+      case 12: cuadro=11; if(!variante) { cuadro=3; dy=-32; } break;
+      case 6:  if(!variante) { cuadro=9; dx=-1; } break;
+      case 9:  if(!variante) { cuadro=6; dx=-1; } break;
+      case 7:  if(!variante) { cuadro=10; dx=-1; } break;
+      case 11: cuadro=10; if(!variante) { cuadro=7; dx=-1; } break;
+      case 10: cuadro=5; dx=-1; break;
+      case 13: cuadro=variante?10:7; dx=variante?1:-1; dy=-32; break;
+      case 14: cuadro=variante?7:10; dx=variante?1:-1; dy=-32; break;
+      case 15: cuadro=12; break;
+    }
+    ptr=land+(cuadro<<10);
+  }
+  else if(tipo==31||tipo==32) {
+    ptr=land; opaco=1; sombra=(tipo==32)?2:0;
+  }
+  else if(tipo>=37&&tipo<=52) {
+    ptr=rock+((tipo==52?0:tipo-36)<<10);
+    sombra=dark;
+  }
+  else if(tipo>=68&&tipo<=70) {
+    ptr=tree+((tipo==68?2:tipo-69)<<10);
+    if(tipo==68) { dx=variante?1:-1; dy=-32; }
+  }
+  else if(tipo==71) { ptr=rock+16384; dx=variante?1:-1; }
+  else if(tipo==72) ptr=tile;
+  else if(tipo>=116&&tipo<=119) ptr=sprite6+((tipo-116)<<10);
+  if(ptr) ptr+=(dx<0?31:0)+(dy<0?992:0);
+  return ptr;
 }
-else if(celda==16) {
-      xx<<=4;
-      yy<<=4;
-     }
-     else {
-      xx*=celda;
-      yy*=celda;
-     }
-q=rand()%2;
-  if(((mx+160>=xx)&&(mx<=xx+32))&&(((my-10)+8>=yy)&&((my-10)<=yy+32))) {
-    if(ETIQUETA) UNETIQUETA=1;
+void CapaFondo(char *dest, unsigned char tipo, char variante) {
+  int x,y,dx,dy;
+  char sombra,opaco,color;
+  char *ptr=SpriteFijo(tipo,variante,dx,dy,sombra,opaco);
+  if(!ptr) return;
+  for(y=0;y<32;y++)
+    for(x=0;x<32;x++) {
+      color=ptr[y*dy+x*dx];
+      if(opaco||color) dest[(y<<5)+x]=color-sombra;
+    }
+}
+char *FondoCelda(int x, int y) {
+  int indice=Celda(x,y), slot=((y&1)<<2)+(x&3);
+  char *dest=fondo_cache+(slot<<10);
+  int i,j,d,borde,dist,xx,yy,variante;
+  if(fondo_indice[slot]!=indice) {
+    variante=fondo_variante[indice];
+    CapaFondo(dest,piso,0);
+    /* El marco oscurece el piso antes de pintar los objetos. */
+    if(x==1||x==19||y==0||y==14)
+      for(i=0;i<32;i++)
+        for(j=0;j<32;j++) {
+          xx=(x<<5)+j; yy=(y<<5)+i;
+          borde=xx-32;
+          if(639-xx<borde) borde=639-xx;
+          dist=yy<479-yy?yy:479-yy;
+          d=dist<borde?dist:borde;
+          if(d<4) dest[(i<<5)+j]-=4-d;
+        }
+    CapaFondo(dest,Capa(cuarto_activo,x,y),variante&1);
+    if(variante&4) CapaFondo(dest,71,(variante>>3)&1);
+    CapaFondo(dest,fondo_encima[indice],(variante>>1)&1);
+    fondo_indice[slot]=indice;
+  }
+  return dest;
+}
+void CopiaCelda(int x, int y) {
+  char *ptr=FondoCelda(x,y);
+  int fila;
+  for(fila=0;fila<32;fila++) CopiaVGA(x<<5,(y<<5)+fila,ptr+(fila<<5),32);
+}
+void PutSprite(unsigned char tipo, int xx, int yy,char donde, char celda) {
+  int x,y,dx,dy,px=xx*celda,py=yy*celda;
+  char sombra,opaco,color,UNMOUSE=0,UNETIQUETA=0;
+  char *ptr=SpriteFijo(tipo,rand()%2,dx,dy,sombra,opaco);
+  if(tipo!=75&&!ptr) return;
+  if(ETIQUETA&&mx+160>=px&&mx<=px+32&&my-2>=py&&my-10<=py+32) {
+    UNETIQUETA=1;
     EtiquetaOff();
   }
-  if(((mx+9>=xx)&&(mx<=xx+32))&&((my+17>=yy)&&(my<=yy+32))) {
-   if(MOUSE) UNMOUSE=1;
-   MouseOff();
+  if(MOUSE&&mx+26>=px&&mx-6<px+32&&my+24>=py&&my-8<py+32) {
+    UNMOUSE=1;
+    MouseOff();
   }
-  if(tipo == 31) for(x=0;x<32;x++) for(y=0;y<32;y++)
-    PutPixel(xx+x,yy+y,land[(y<<5)+x],donde);
-  if(tipo == 32) for(x=0;x<32;x++) for(y=0;y<32;y++)
-    PutPixel(xx+x,yy+y,land[(y<<5)+x]-2,donde);
-for(x=0;x<32;x++)
- for(y=0;y<32;y++) {
-  offs=(y<<5)+x;
-  if(tipo == 1 && land[offs+1024]) PutPixel(xx+x,yy+y,land[offs+1024]-dark,donde);
-  if(tipo == 2 && land[offs+2048]) PutPixel(xx+x,yy+y,land[offs+2048]-dark,donde);
-  if(tipo == 3) {
-   if(q){if(land[offs+3072]) PutPixel(xx+x,yy+y,land[offs+3072]-dark,donde);}
-   else if(land[((31-y)<<5)+x+11264]) PutPixel(xx+x,yy+y,land[((31-y)<<5)+x+11264]-dark,donde);
+  if(tipo==75) {
+    if(donde&&EnCuarto(xx,yy)) CopiaCelda(xx,yy);
   }
-  if(tipo==12) {
-   if(q){if(land[offs+11264]) PutPixel(xx+x,yy+y,land[offs+11264]-dark,donde);}
-   else if(land[((31-y)<<5)+x+3072]) PutPixel(xx+x,yy+y,land[((31-y)<<5)+x+3072]-dark,donde);
-  }
-  if(tipo == 4 && land[offs+4096]) PutPixel(xx+x,yy+y,land[offs+4096]-dark,donde);
-  if(tipo == 5 && land[offs+5120]) PutPixel(xx+x,yy+y,land[offs+5120]-dark,donde);
-  if(tipo == 6) {
-   if(q){if(land[offs+6144]) PutPixel(xx+x,yy+y,land[offs+6144]-dark,donde);}
-   else if(land[(y<<5)+(31-x)+9216]) PutPixel(xx+x,yy+y,land[(y<<5)+(31-x)+9216]-dark,donde);
-  }
-  if(tipo==9) {
-   if(q){if(land[offs+9216]) PutPixel(xx+x,yy+y,land[offs+9216]-dark,donde);}
-   else if(land[(y<<5)+(31-x)+6144]) PutPixel(xx+x,yy+y,land[(y<<5)+(31-x)+6144]-dark,donde);
-  }
-  if(tipo == 7) {
-   if(q){if(land[offs+7168]) PutPixel(xx+x,yy+y,land[offs+7168]-dark,donde);}
-   else if(land[(y<<5)+(31-x)+10240]) PutPixel(xx+x,yy+y,land[(y<<5)+(31-x)+10240]-dark,donde);
-  }
-  if(tipo == 11) {
-   if(q){if(land[offs+10240]) PutPixel(xx+x,yy+y,land[offs+10240]-dark,donde);}
-   else if(land[(y<<5)+(31-x)+7168]) PutPixel(xx+x,yy+y,land[(y<<5)+(31-x)+7168]-dark,donde);
-  }
-  if(tipo == 8 && land[offs+8192]) PutPixel(xx+x,yy+y,land[offs+8192]-dark,donde);
-  if(tipo == 10 && land[(y<<5)+(31-x)+5120]) PutPixel(xx+x,yy+y,land[(y<<5)+(31-x)+5120]-dark,donde);
-
-  if(tipo == 13) {
-   if(q) {if(land[((31-y)<<5)+x+10240]) PutPixel(xx+x,yy+y,land[((31-y)<<5)+x+10240]-dark,donde);}
-   else if(land[((31-y)<<5)+(31-x)+7168]) PutPixel(xx+x,yy+y,land[((31-y)<<5)+(31-x)+7168]-dark,donde);
-  }
-  if(tipo == 14) {
-   if(q) {if(land[((31-y)<<5)+x+7168]) PutPixel(xx+x, yy+y, land[((31-y)<<5)+x+7168]-dark, donde);}
-   else if(land[((31-y)<<5)+(31-x)+10240]) PutPixel(xx+x,yy+y,land[((31-y)<<5)+(31-x)+10240]-dark,donde);
-  }
-  if(tipo == 15 && land[offs+12288]) PutPixel(xx+x,yy+y,land[offs+12288]-dark,donde);
-
-  if(tipo == 68) {
-  if(q) {if(tree[((31-y)<<5)+x+2048]) PutPixel(xx+x,yy+y,tree[((31-y)<<5)+x+2048],donde);}
-  else if(tree[((31-y)<<5)+(31-x)+2048]) PutPixel(xx+x,yy+y,tree[((31-y)<<5)+(31-x)+2048],donde);
-  }
-  if(tipo == 69 && tree[offs]) PutPixel(xx+x,yy+y,tree[offs],donde);
-  if(tipo == 70 && tree[offs+1024]) PutPixel(xx+x,yy+y,tree[offs+1024],donde);
-  if(tipo == 71) {
-   if(q) {if(rock[(y<<5)+x+16384]) PutPixel(xx+x,yy+y,rock[(y<<5)+x+16384],donde);}
-   else if(rock[(y<<5)+(31-x)+16384]) PutPixel(xx+x,yy+y,rock[(y<<5)+(31-x)+16384],donde);
-  }
-  if(tipo == 72 && tile[offs]) PutPixel(xx+x,yy+y,tile[offs],donde);
-
-  if(tipo == 52 && rock[offs]) PutPixel(xx+x,yy+y,rock[offs]-dark,donde);
-  if(tipo == 37 && rock[offs+1024]) PutPixel(xx+x,yy+y,rock[offs+1024]-dark,donde);
-  if(tipo == 38 && rock[offs+2048]) PutPixel(xx+x,yy+y,rock[offs+2048]-dark,donde);
-  if(tipo == 39 && rock[offs+3072]) PutPixel(xx+x,yy+y,rock[offs+3072]-dark,donde);
-  if(tipo == 40 && rock[offs+4096]) PutPixel(xx+x,yy+y,rock[offs+4096]-dark,donde);
-  if(tipo == 41 && rock[offs+5120]) PutPixel(xx+x,yy+y,rock[offs+5120]-dark,donde);
-  if(tipo == 42 && rock[offs+6144]) PutPixel(xx+x,yy+y,rock[offs+6144]-dark,donde);
-  if(tipo == 43 && rock[offs+7168]) PutPixel(xx+x,yy+y,rock[offs+7168]-dark,donde);
-  if(tipo == 44 && rock[offs+8192]) PutPixel(xx+x,yy+y,rock[offs+8192]-dark,donde);
-  if(tipo == 45 && rock[offs+9216]) PutPixel(xx+x,yy+y,rock[offs+9216]-dark,donde);
-  if(tipo == 46 && rock[offs+10240]) PutPixel(xx+x,yy+y,rock[offs+10240]-dark,donde);
-  if(tipo == 47 && rock[offs+11264]) PutPixel(xx+x,yy+y,rock[offs+11264]-dark,donde);
-  if(tipo == 48 && rock[offs+12288]) PutPixel(xx+x,yy+y,rock[offs+12288]-dark,donde);
-  if(tipo == 49 && rock[offs+13312]) PutPixel(xx+x,yy+y,rock[offs+13312]-dark,donde);
-  if(tipo == 50 && rock[offs+14336]) PutPixel(xx+x,yy+y,rock[offs+14336]-dark,donde);
-  if(tipo == 51 && rock[offs+15360]) PutPixel(xx+x,yy+y,rock[offs+15360]-dark,donde);
-  /* Gemas magicas : */
-  if(tipo == 116 && sprite6[offs]) PutPixel(xx+x,yy+y,sprite6[offs],donde);
-  if(tipo == 117 && sprite6[offs+1024]) PutPixel(xx+x,yy+y,sprite6[offs+1024],donde);
-  if(tipo == 118 && sprite6[offs+2048]) PutPixel(xx+x,yy+y,sprite6[offs+2048],donde);
-  if(tipo == 119 && sprite6[offs+3072]) PutPixel(xx+x,yy+y,sprite6[offs+3072],donde);
-
-  if(tipo == 75 && donde) PPVGA(xx+x,yy+y,GetPixel(xx+x,yy+y,0));
-  if(tipo == 76 && donde) {
-   if(!mapa[((cuarto<<9)+(cuarto<<6))+6+((((((yy>>5)<<4)+((yy>>5)<<1)+(yy>>5))+((xx>>5)-1))<<1)+1)])
-    PPVGA(xx+x,yy+y,GetPixel(xx+x,yy+y,0));
-   else
-    PPVGA(xx+x,yy+y,mapa[((cuarto<<9)+(cuarto<<6))+6+((((((yy>>5)<<4)+((yy>>5)<<1)+(yy>>5))+((xx>>5)-1))<<1)+1)]);
-  }
- }
- if(UNMOUSE) MouseOn();
- if(UNETIQUETA) EtiquetaOn(mx,my+10);
- return(0);
+  else for(y=0;y<32;y++)
+    for(x=0;x<32;x++) {
+      color=ptr[y*dy+x*dx];
+      if(opaco||color) PutPixel(px+x,py+y,color-sombra,donde);
+    }
+  if(UNMOUSE) MouseOn();
+  if(UNETIQUETA) EtiquetaOn(mx,my-10);
 }
 /* Para dibujar un sprite movil en (xx,yy) que habitaba en (x_old,y_old) */
 /* Este tipo de sprites se escriben directo a memoria                    */
@@ -1619,13 +1601,10 @@ int xx,yy,xxx,yyy;
    if(!EnCuarto(xx,yy)) { sinf[current].proceso&=251; return; }
    gema=mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)];
    if((gema>=80&&gema<=83) && current==0) {
-     /* Borra la gema del dibujo: */
-     PutSprite(mapa[(cuarto<<9)+(cuarto<<6)],xx,yy,0,32);
-     PutSprite(mapa[(cuarto<<9)+(cuarto<<6)],xx,yy,1,32);
-     PutSprite((mapa[((cuarto<<9)+(cuarto<<6))+6+((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)]),xx,yy,0,32);
-     PutSprite((mapa[((cuarto<<9)+(cuarto<<6))+6+((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)]),xx,yy,1,32);
-     /* Borra la gema del mapa: */
-     mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)]=0;
+     Objeto(cuarto,xx,yy)=0;
+     fondo_encima[Celda(xx,yy)]=0;
+     fondo_indice[((yy&1)<<2)+(xx&3)]=-1;
+     PutSprite(75,xx,yy,1,32);
      /* Escribe la gema en la variable */
      gemas[gema-80]=1;
    }
@@ -1679,24 +1658,17 @@ int xx,yy,xxx,yyy;
 
 /* Funcion que carga un mapa de bits a pantalla virtual  */
 void load_BMP(char *nombre, char paleta, p_rec v_paleta) {
-FILE *archivo;
-if ((archivo = fopen(nombre, "rb")) == NULL) {
-   SetTxt();
-   fprintf(stderr, "\nERROR: No se encuentra o da¤ada la imagen\n");
-   Termina(0); }
-fread(v_buffer1, 65535u, 1, archivo);
-fread(v_buffer1+65535u, 1, 1, archivo);
-fread(v_buffer2, 65535u, 1, archivo);
-fread(v_buffer2+65535u, 1, 1, archivo);
-fread(v_buffer3, 65535u, 1, archivo);
-fread(v_buffer3+65535u, 1, 1, archivo);
-fread(v_buffer4, 65535u, 1, archivo);
-fread(v_buffer4+65535u, 1, 1, archivo);
-fread(v_buffer5, 45056u, 1, archivo);
-if(paleta) {
-  fread(v_paleta, 768, 1, archivo);
-}
-fclose(archivo);
+  FILE *archivo=fopen(nombre,"rb");
+  char fila[640];
+  int y;
+  if(!archivo) Termina(4);
+  for(y=0;y<480;y++) {
+    if(fread(fila,1,sizeof(fila),archivo)!=sizeof(fila)) Termina(4);
+    if(paleta) CopiaVGA(0,y,fila,sizeof(fila));
+    else memcpy(barra_fondo+(y<<5),fila,32);
+  }
+  if(paleta&&fread(v_paleta,1,768,archivo)!=768) Termina(4);
+  fclose(archivo);
 }
 /* Funcion que checa si se cambio el cuarto de un personaje */
 void cambio_de_cuarto(void) {
@@ -1914,7 +1886,6 @@ void main_head(void) {
  PANTALLA=P_MAIN;
  if(OLDPANTALLA!=P_MAIN) {
    load_BMP("menu.raw",1,v_paleta);
-   SplitToVGA();
    FadeIn(0, v_paleta);
    OLDPANTALLA=P_MAIN;
  }
@@ -2011,7 +1982,7 @@ void opciones(void) {
  SetBotones(P_PRINCIPAL);
  MouseOff();
  EtiquetaOff();
- SplitToVGA();
+ dibuja_cuarto();
  MouseOn();
 }
 void ganaste_head(void) {
@@ -2046,7 +2017,6 @@ void ganaste(void) {
  cambio=0;
  FadeOut(0);
  load_BMP("MENU.RAW",1,v_paleta);
- SplitToVGA();
  FadeIn(0, v_paleta);
  escribe("FINAL.TXT",40,40,METAL);
  timer(30);
@@ -2211,7 +2181,7 @@ print("Copyright(C) 1998.",207,332 ,GRIS-2,127,1);
     SetBotones(P_PRINCIPAL);
     MouseOff();
     EtiquetaOff();
-    SplitToVGA();
+    dibuja_cuarto();
     MouseOn();
   }
   raw_key=0;
@@ -2504,7 +2474,6 @@ void main(void) {
  MouseSet(10);
 FadeOut(0);
 load_BMP("inicio.raw",1,v_paleta);
-SplitToVGA();
 FadeIn(0, v_paleta);
 if(MOUSE_ACTIVO) PutTxt("Mouse Instalado",10,10,METAL,0,1);
 else PutTxt("Mouse No instalado",10,10,METAL,0,1);
@@ -2547,10 +2516,9 @@ sinf_0_oldcuarto_yy=HEROE_Y_INICIAL;
 #endif
   TERMINADO=0;
   while(!TERMINADO) {
-    mensaje("Espere por favor... Dibujando cuarto...",242);
     render_mapa(cuarto_activo);
     nuevocuarto=cuarto_activo;
-    SplitToVGA();
+    dibuja_cuarto();
     SetMouse((sinf[0].xx<<5)+15, (sinf[0].yy<<5)+15);
     MouseOn();
     /* Hacer reset a las variables necesarias:                               */
@@ -2692,33 +2660,31 @@ for(cuarto=0;cuarto<NUM_CUARTOS;cuarto++) {
 
 /* Funcion para dibujar todo el mapa en pantalla virtual                 */
 void render_mapa(char cuarto) {
-int xx,yy, cont;
-   /* Es cuarto oscuro? */
-  dark=0;
-  if(mapa[(cuarto<<9)+(cuarto<<6)]==32) dark=1;
-   /* Se dibuja el piso */
-  for(xx=0;xx<19;xx++)
-   for(yy=0;yy<15;yy++)
-    PutSprite(mapa[(cuarto<<9)+(cuarto<<6)],xx+1,yy,0,32);
-   /* Enmarca el piso para dar efecto de desvanecido en las orillas */
-  enmarca(32,0,640,480,0,4,0);
-   /* RENDER Sprites en primer plano */
-  for(yy=0;yy<15;yy++)
-    for(xx=0;xx<19;xx++) {
-      PutSprite((mapa[((cuarto<<9)+(cuarto<<6))+6+((((yy<<4)+(yy<<1)+yy)+xx)<<1)]),xx+1,yy,0,32);
+  int x,y,i;
+  unsigned char tipo;
+  piso=mapa[Cuarto(cuarto)];
+  dark=(piso==32);
+  for(y=0;y<15;y++)
+    for(x=1;x<=19;x++) {
+      i=Celda(x,y);
+      tipo=Objeto(cuarto,x,y);
+      fondo_encima[i]=(tipo&&tipo<84)?tipo+36:0;
+      fondo_variante[i]=rand()%4;
     }
-  for(cont=0;cont<5;cont++) {
-    xx=rand()%17;
-    yy=rand()%13;
-    if(!(mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+xx)<<1)+1)]))
-      PutSprite(71,xx+1,yy,0,32);
+  for(i=0;i<5;i++) {
+    x=rand()%17+1;
+    y=rand()%13;
+    if(!Objeto(cuarto,x,y)) fondo_variante[Celda(x,y)]|=4+(rand()%2)*8;
   }
-   /* RENDER Sprites en segundo plano */
-  for(yy=0;yy<15;yy++)
-    for(xx=0;xx<19;xx++) {
-      if(mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+xx)<<1)+1)]<84)
-	PutSprite((mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+xx)<<1)+1)])+36,xx+1,yy,0,32);
-    }
+  for(i=0;i<8;i++) fondo_indice[i]=-1;
+}
+void dibuja_cuarto(void) {
+  int x,y;
+  for(y=0;y<480;y++) CopiaVGA(0,y,barra_fondo+(y<<5),32);
+  for(y=0;y<15;y++)
+    for(x=1;x<=19;x++) CopiaCelda(x,y);
+  energia(0,1);
+  show_vidas(0,1);
 }
 void acomoda_personajes(void) {
 int xx, yy;
@@ -2772,17 +2738,8 @@ char personaje;
 /* Funcion que sirve para reservar memoria para los sprites                */
 /* Aqui se aloja la memoria necesaria para todo                            */
 void reserva_memoria(void) {
- if(farcoreleft()<REAL_MEM_NEEDED) {
-   printf("No hay suficiente memoria para correr el juego\n");
-   printf("Se necesitan al menos %dKb de memoria libre.\n",MEM_NEEDED);
-   exit(1000);
- }
- /* Reservando memoria para la pantalla virtual:                              */
- if(!(v_buffer1 = (char far *)farmalloc(65536l)))ERROR(1,1); /* Primer banco  */
- if(!(v_buffer2 = (char far *)farmalloc(65536l)))ERROR(1,1); /* Segundo banco */
- if(!(v_buffer3 = (char far *)farmalloc(65536l)))ERROR(1,1); /* Tercer banco  */
- if(!(v_buffer4 = (char far *)farmalloc(65536l)))ERROR(1,1); /* Cuaerto banco */
- if(!(v_buffer5 = (char far *)farmalloc(0xB000)))ERROR(1,1); /* Quinto banco  */
+ if(!(barra_fondo=(char *)malloc(32*480))) ERROR(1,1);
+ if(!(fondo_cache=(char *)malloc(8*1024))) ERROR(1,2);
 
  /* Reservando memoria para los sprites:                                      */
  /* los sprites son de 32x32 bytes, en cuatro posiciones y cinco direcciones
