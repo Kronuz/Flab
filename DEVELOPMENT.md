@@ -94,3 +94,7 @@ Matched DOSBox captures show more visible pixels for every floor item. The elixi
 The first openings in rooms 1 and 18 removed the left wall cap and exposed a straight wall tile. Each room now shortens the matching right wall by one tile and uses the original cap on both new ends. The map and the save loader apply the same six tile changes.
 
 DOSBox captures match all four original cap sprites pixel for pixel. The route finder crosses each gap in two cardinal steps. The original map and an existing save load with the same wall layout, and reapplying the changes preserves an actor occupying an open tile. All 25 rooms remain reachable, with 4,191 accessible tiles compared with 4,189 before the matching openings.
+
+### Local save files
+
+`MAPA.SAV` belongs to the player and is ignored along with the temporary save files, screenshots, compiler object file, and local VS Code settings. On a fresh checkout, Load shows a short message and returns to the menu. DOSBox checks covered the missing save, starting from `MAPA.DAT`, saving and reloading, and loading an existing save.

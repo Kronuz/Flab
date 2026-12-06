@@ -3,6 +3,7 @@
 #include <dos.h>
 #include <mem.h>
 #include <alloc.h>
+#include <errno.h>
 /* MACROS: ////////////////////////////////////////////////////////////////*/
 #define LOW_BYTE(n) (n & 0x00ff)
 #define HI_BYTE(n) ((n>>8) & 0x00ff)
@@ -122,7 +123,7 @@ void render_mapa(char cuarto);/* Funcion para dibujar un cuarto en virtual */
 void acomoda_personajes(void);
 void reserva_memoria(void);
 void clean_cuarto(char cuarto);
-void abre_mapa(char *filename);
+char abre_mapa(char *filename);
 void save_mapa(char *filename);
 void abre_archivos(void);
 void procesa_boton(char boton);
@@ -245,7 +246,7 @@ void repinta_actor(void);
 void cancela_ruta(void);
 void cambia_vision(char personaje);
 void renova_sprites(void);
-void Ayuda(void);
+void Ayuda(char *aviso=0);
 void Musica(void);
 void ApagaAudio(void);
 /* Funcion interrupcion para la antigua interrupcion del reloj             */
@@ -2301,34 +2302,37 @@ print("Copyright(C) 1998.",207,332 ,GRIS-2,127,1);
   raw_key=0;
   boton_pressed=0;
 }
-void Ayuda(void) {
-  char *fondo=(char *)malloc(352u*144);
-  int x,y;
+void Ayuda(char *aviso) {
+  int x,y,alto=aviso?48:144,yplus=aviso?216:180;
+  char *fondo=(char *)malloc(352u*alto);
   if(!fondo) return;
   EtiquetaOff();
   MouseOff();
-  for(y=0;y<144;y++)
+  for(y=0;y<alto;y++)
     for(x=0;x<352;x++) {
-      fondo[y*352u+x]=GPVGA(x+144,y+180);
-      PPVGA(x+144,y+180,FONDO_ETIQUETA);
+      fondo[y*352u+x]=GPVGA(x+144,y+yplus);
+      PPVGA(x+144,y+yplus,FONDO_ETIQUETA);
     }
-  enmarca(144,180,496,324,1,4,1);
-  PutTxt("Como jugar",160,190,VERDE,0,1);
-  print("Flechas o clic: caminar.",160,216,BLANCO,127,1);
-  print("Clic derecho: parar. Enter: atacar.",160,230,BLANCO,127,1);
-  print("Cruza las salidas y encuentra las 4 gemas.",160,244,BLANCO,127,1);
-  print("F2: guardar. F3: cargar. M: sonido.",160,258,BLANCO,127,1);
-  print("Azul: elixir. Morado: veneno.",160,269,BLANCO,127,1);
-  print("Dorado: espada. Verde: vida extra.",160,279,BLANCO,127,1);
-  print("Escudo: armadura. Espada: mas dano.",160,287,BLANCO,127,1);
-  print("Botas: prisa. Grillete: peso. Velo: sigilo.",160,300,BLANCO,127,1);
-  print("Al cambiar equipo, dejas el anterior.",160,312,BLANCO,127,1);
+  enmarca(144,yplus,496,yplus+alto,1,4,1);
+  if(aviso) PutTxt(aviso,160,yplus+16,VERDE,0,1);
+  else {
+    PutTxt("Como jugar",160,190,VERDE,0,1);
+    print("Flechas o clic: caminar.",160,216,BLANCO,127,1);
+    print("Clic derecho: parar. Enter: atacar.",160,230,BLANCO,127,1);
+    print("Cruza las salidas y encuentra las 4 gemas.",160,244,BLANCO,127,1);
+    print("F2: guardar. F3: cargar. M: sonido.",160,258,BLANCO,127,1);
+    print("Azul: elixir. Morado: veneno.",160,269,BLANCO,127,1);
+    print("Dorado: espada. Verde: vida extra.",160,279,BLANCO,127,1);
+    print("Escudo: armadura. Espada: mas dano.",160,287,BLANCO,127,1);
+    print("Botas: prisa. Grillete: peso. Velo: sigilo.",160,300,BLANCO,127,1);
+    print("Al cambiar equipo, dejas el anterior.",160,312,BLANCO,127,1);
+  }
   while(mb) { MouseStat(); Musica(); }
   raw_key=0;
   while(!raw_key&&!mb) { MouseStat(); Musica(); }
   while(mb) { MouseStat(); Musica(); }
   raw_key=0;
-  for(y=0;y<144;y++) CopiaVGA(144,y+180,fondo+y*352u,352);
+  for(y=0;y<alto;y++) CopiaVGA(144,y+yplus,fondo+y*352u,352);
   free(fondo);
   MouseOn();
 }
@@ -2392,8 +2396,6 @@ if(tecla) {
   if(PANTALLA==P_OPCIONES||PANTALLA==P_MAIN) {
     if(tecla == 46) Reiniciar("MAPA.SAV"); /* C */
     if(key_table[INDEX_ALT] && tecla == 48) Acerca_de();  /* ALT+B */
-
-    if(key_table[INDEX_CTRL] && tecla==46) Reiniciar("MAPA.SAV");   /* CTRL+C */
   }
   if(PANTALLA==P_OPCIONES) {
     if(tecla == 19) Reiniciar("MAPA.DAT"); /* R */
@@ -2407,7 +2409,6 @@ if(tecla) {
     if(key_table[INDEX_ALT] && tecla == 48) Acerca_de();  /* ALT+B */
 
     if(key_table[INDEX_CTRL] && tecla==34) Guardar();   /* CTRL+G */
-    if(key_table[INDEX_CTRL] && tecla==46) Reiniciar("MAPA.SAV");   /* CTRL+C */
   }
 }
 }
@@ -2915,9 +2916,10 @@ void siembra_objetos(void) {
   mapa[5]|=MAPA_SIEMBRA_OBJETOS|MAPA_SIEMBRA_ESCUDOS|MAPA_SIEMBRA_EQUIPO;
 }
 /* Funcion para abrir un juego deseado */
-void abre_mapa(char *filename) {
+char abre_mapa(char *filename) {
 FILE *archivo;
 if ((archivo = fopen(filename, "rb")) == NULL) {
+   if(errno==ENOENT&&!strcmp(filename,"MAPA.SAV")) return 0;
    SetTxt();
    fprintf(stderr, "\nERROR: No se encuentra o da¤ado el archivo de mapas\n");
    Termina(0);
@@ -2934,6 +2936,7 @@ siembra_objetos();
 nuevocuarto=sinf_0_oldcuarto=cuarto_activo;
 ultima_salida=0;
 fclose(archivo);
+return 1;
 }
 /* Funcion para guardar el juego */
 void save_mapa(char *filename) {
@@ -2981,9 +2984,12 @@ void save_mapa(char *filename) {
 }
 void Reiniciar(char *filename) {
 /* Iniciando personajes, mapa y juego */
+if(!abre_mapa(filename)) {
+ Ayuda("No hay partida guardada");
+ return;
+}
 if(PANTALLA==P_PRINCIPAL) energia(0,2);
 show_vidas(0,1);
-abre_mapa(filename);
 carga_mapas();
 acomoda_personajes();
 stop=1;
