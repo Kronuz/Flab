@@ -1290,13 +1290,30 @@ void Musica(void) {
   }
 }
 
+struct avance {
+  int x,y,cont;
+} paso[MAX_GUYS];
+void PosicionActor(char personaje, int &x, int &y) {
+  tipos &e=sinf[personaje];
+  if(e.proceso&1) {
+    x=paso[personaje].x;
+    y=paso[personaje].y;
+  }
+  else {
+    x=e.xx<<5;
+    y=e.yy<<5;
+  }
+}
 void golpea(char personaje, char tipo, char reset);
 void Combate(char atacante, char victima) {
   tipos &a=sinf[atacante], &v=sinf[victima];
-  int dano;
+  int dano,ax,ay,vx,vy;
   unsigned char anterior=current;
-  a.xx_dest=v.xx;
-  a.yy_dest=v.yy;
+  PosicionActor(atacante,ax,ay);
+  PosicionActor(victima,vx,vy);
+  if(a.cuarto!=v.cuarto||distancia(ax,ay,vx,vy)>32) return;
+  a.xx_dest=a.xx+(vx>ax)-(vx<ax);
+  a.yy_dest=a.yy+(vy>ay)-(vy<ay);
   cambia_vision(atacante);
   Destino(atacante,0);
   if(a.vision!=a.donde) {
@@ -1426,17 +1443,14 @@ else for(p=0;p<MAX_GUYS;p++) oldproceso[p]=0;
 		   8 1 2
 		   7 S 3   S=Sprite
 		   6 5 4                                                  */
-struct avance {
-  int x,y,cont;
-} paso[MAX_GUYS];
 void repinta_actor(void) {
   tipos &e=sinf[current];
   char dir=e.donde, split=dir>=6;
   char *ptr=ImagenActor(e.tipo,dir);
-  int x=e.xx<<5,y=e.yy<<5;
+  int x,y;
+  PosicionActor(current,x,y);
   if(e.proceso&1) {
     int cont=(paso[current].cont-1)&15;
-    x=paso[current].x; y=paso[current].y;
     if(cont<4) ptr+=5120;
     else if(cont>=8&&cont<12) ptr+=10240;
   }
