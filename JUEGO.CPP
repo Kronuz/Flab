@@ -2869,16 +2869,18 @@ void reserva_memoria(void) {
  if(!(logo = (char *)malloc(16384)))ERROR(1,17);    /* Logo del ITM (128x128) */
 
 }
-/* Abre los mismos pasos en las partidas guardadas antes del cambio. */
+/* Abre los pasos y remata las paredes en las partidas antiguas. */
 void abre_pasajes(void) {
-  const char pasos[][4]={
-     {1,4,9,2}, {2,16,8,33}, {7,14,4,32}, {13,13,4,33},
-     {18,4,5,8}, {22,2,13,33}, {22,5,10,32}, {23,12,12,33}
+  const char pasos[][5]={
+    {1,4,9,2,0}, {1,15,9,2,0}, {1,4,10,10,2}, {1,15,10,10,2},
+    {2,16,8,33,0}, {7,14,4,32,0}, {13,13,4,33,0},
+    {18,4,5,8,0}, {18,15,5,8,0}, {18,4,4,10,8}, {18,15,4,10,8},
+    {22,2,13,33,0}, {22,5,10,32,0}, {23,12,12,33,0}
   };
   int i;
   for(i=0;i<sizeof(pasos)/sizeof(pasos[0]);i++) {
     char &objeto=Objeto(pasos[i][0],pasos[i][1],pasos[i][2]);
-    if(objeto==pasos[i][3]) objeto=0;
+    if(objeto==pasos[i][3]) objeto=pasos[i][4];
   }
 }
 /* El bit alto del encabezado indica que ya se sembraron los objetos. */

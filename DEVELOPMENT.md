@@ -49,7 +49,7 @@ In a matched run at 30,000 cycles with 512 KiB of video RAM, drawing all 25 room
 
 ### Four-way movement and pickups
 
-The original map has 4,181 tiles reachable with diagonal steps and 3,886 reachable with cardinal steps. Eight openings across seven rooms reconnect the difference. The changed map reaches all 4,181 original tiles and the eight openings through cardinal steps. Rooms 1 and 18 get mirrored openings on the side of their inner walls. The load routine applies the same openings to legacy saves.
+The original map has 4,181 tiles reachable with diagonal steps and 3,886 reachable with cardinal steps. Eight openings across seven rooms reconnect the difference. The changed map reaches all 4,181 original tiles and the eight openings through cardinal steps. The openings in rooms 1 and 18 each shorten the left inner wall. The load routine applies the same openings to legacy saves.
 
 The hero's click route prefers an open detour around an occupied cell. Where an actor temporarily blocks the only route, the hero waits and retries with the same destination. Physical movement still reserves cells for each actor. When two arrow keys are held, the most recently pressed axis wins.
 
@@ -88,3 +88,9 @@ In a matched run at 30,000 cycles with 512 KiB of video RAM, drawing and display
 The nine pickup and gear icons scale from 13 × 13 to 17 × 17 on the floor and in the equipment slot. The four quest gems gain two pixels in each dimension and keep their original 32 × 32 frames. Both changes reuse the original colors and add no sprite buffers.
 
 Matched DOSBox captures show more visible pixels for every floor item. The elixir grows from 68 to 110 visible pixels. The equipment slot contains the larger shield and sword, and the underlying pixels restore cleanly after swapping and clearing gear. Removing each floor item also restores its tile pixel for pixel.
+
+### Wall caps at the cardinal passages
+
+The first openings in rooms 1 and 18 removed the left wall cap and exposed a straight wall tile. Each room now shortens the matching right wall by one tile and uses the original cap on both new ends. The map and the save loader apply the same six tile changes.
+
+DOSBox captures match all four original cap sprites pixel for pixel. The route finder crosses each gap in two cardinal steps. The original map and an existing save load with the same wall layout, and reapplying the changes preserves an actor occupying an open tile. All 25 rooms remain reachable, with 4,191 accessible tiles compared with 4,189 before the matching openings.
