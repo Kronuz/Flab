@@ -101,6 +101,10 @@
 #define VENENO 85
 #define AMULETO 86
 #define CORAZON 87
+#define ESCUDO 88
+#define MAPA_ESCUDO 0x10
+#define MAPA_SIEMBRA_ESCUDOS 0x40
+#define MAPA_SIEMBRA_OBJETOS 0x80
 #define ENERGIA_MAXIMA 113
 #define VIDAS_MAXIMAS 3
 /* Definicion de tipos:                                                    */
@@ -936,8 +940,8 @@ void CapaFondo(char *dest, unsigned char tipo, char variante) {
       if(opaco||color) dest[(y<<5)+x]=color-sombra;
     }
 }
-void CapaObjeto(char *dest, char objeto) {
-  static const char dibujo[4][13][14]={
+char PixelObjeto(char objeto, int x, int y) {
+  static const char dibujo[5][13][14]={
     {".....22......",".....22......","....1111.....","....1331.....",
      "...133331....","..13343331...","..13444431...","..13434431...",
      "..13444431...","..13344331...","...133331....","....1111.....",
@@ -953,18 +957,39 @@ void CapaObjeto(char *dest, char objeto) {
     {"...11...11...","..1441.1441..",".14334143341.",".14333433341.",
      ".14333333341.","..143333341..","..143333341..","...1433341...",
      "....14341....",".....141.....","......1......",".............",
-     "............."}
+     "............."},
+    {"..111111111..",".14444444441.",".14333333341.",".14334443341.",
+     ".14334443341.",".14344444341.",".14334443341.","..143444341..",
+     "..143343341..","...1433341...","....14341....",".....141.....",
+     "......1......"}
   };
-  static const char colores[4][4]={
-    {176,139,183,254}, {223,139,221,253}, {129,139,195,251}, {144,147,151,250}
+  static const char colores[5][4]={
+    {176,139,183,254}, {223,139,221,253}, {129,139,195,251},
+    {144,147,151,250}, {96,102,107,232}
   };
+  char indice=objeto-ELIXIR,pixel=dibujo[indice][y][x];
+  return pixel=='.'?0:colores[indice][pixel-'1'];
+}
+void CapaObjeto(char *dest, char objeto) {
   int x,y;
-  char pixel,indice=objeto-ELIXIR;
+  char color;
   for(y=0;y<13;y++)
     for(x=0;x<13;x++) {
-      pixel=dibujo[indice][y][x];
-      if(pixel!='.') dest[((y+9)<<5)+x+9]=colores[indice][pixel-'1'];
+      color=PixelObjeto(objeto,x,y);
+      if(color) dest[((y+9)<<5)+x+9]=color;
     }
+}
+void MuestraEscudo(void) {
+  int x,y;
+  char color,raton=MOUSE;
+  MouseOff();
+  for(y=0;y<13;y++)
+    for(x=0;x<13;x++) {
+      color=mapa[5]&MAPA_ESCUDO?PixelObjeto(ESCUDO,x,y):0;
+      if(!color) color=barra_fondo[((y+20)<<5)+x+10];
+      PPVGA(x+10,y+20,color);
+    }
+  if(raton) MouseOn();
 }
 char EsArbol(int x, int y) {
   char tipo;
@@ -1154,7 +1179,7 @@ char libre(char sala, int x, int y, char personaje, char terreno=0) {
   if(!EnCuarto(x,y)) return 0;
   objeto=Objeto(sala,x,y);
   return !objeto||objeto==personaje+99||(terreno&&objeto>=99)||
-         (!personaje&&objeto>=80&&objeto<=CORAZON);
+         (!personaje&&objeto>=80&&objeto<=ESCUDO);
 }
 char PasoLibre(char sala, int x, int y, char dir, char personaje, char terreno=0) {
   return (dir&1)&&libre(sala,x+dir_x[dir],y+dir_y[dir],personaje,terreno);
@@ -1310,9 +1335,9 @@ void Musica(void) {
     45,0,52,57,55,52,48,0, 50,48,46,43,48,0,45,0
   };
   static const char bajo[8]={21,19,21,22,21,17,22,21};
-  static const char efectos[8][4]={
+  static const char efectos[9][4]={
     {0,0,0,0},{47,35,24,0},{36,30,18,0},{43,36,29,0},
-    {40,35,28,0},{48,52,57,0},{36,43,0,0},{52,57,64,0}
+    {40,35,28,0},{48,52,57,0},{36,43,0,0},{52,57,64,0},{60,48,30,0}
   };
   if(!opl||silencio) return;
   if((unsigned int)(iq_hit-p_nota)>=18) {
@@ -1369,6 +1394,10 @@ void RecogeObjeto(char objeto) {
   if(objeto==ELIXIR) h.energia=h.energia>ENERGIA_MAXIMA-40?ENERGIA_MAXIMA:h.energia+40;
   if(objeto==AMULETO) sinf_0_powr=sinf_0_powr>108?126:sinf_0_powr+18;
   if(objeto==CORAZON&&sinf_0_vidas<VIDAS_MAXIMAS) sinf_0_vidas++;
+  if(objeto==ESCUDO) {
+    mapa[5]|=MAPA_ESCUDO;
+    MuestraEscudo();
+  }
 }
 void Combate(char atacante, char victima) {
   tipos &a=sinf[atacante], &v=sinf[victima];
@@ -1389,6 +1418,12 @@ void Combate(char atacante, char victima) {
   p_hit[atacante]=iq_hit;
   golpea(atacante,1,0);
   Sonido(atacante?2:1);
+  if(!victima&&(mapa[5]&MAPA_ESCUDO)) {
+    mapa[5]&=~MAPA_ESCUDO;
+    MuestraEscudo();
+    Sonido(8);
+    return;
+  }
   dano=atacante?(a.tipo==4?7:4):sinf_0_powr/9;
   if(dano<1) dano=1;
   if(!atacante&&key_table[INDEX_TAB]) dano=v.energia;
@@ -1555,7 +1590,7 @@ void mov_sprites(char reset) {
        if(!current&&ruta_pos) ruta_pos--;
        objeto=Objeto(cuarto,x,y);
        Objeto(cuarto,x,y)=current+99;
-       if(!current&&objeto>=80&&objeto<=CORAZON) {
+       if(!current&&objeto>=80&&objeto<=ESCUDO) {
          fondo_encima[Celda(x,y)]=0;
          fondo_indice[((y&1)<<2)+(x&3)]=-1;
          PutSprite(75,x,y,1,32);
@@ -2340,8 +2375,9 @@ void Ayuda(void) {
   print("Clic derecho: parar. Enter: atacar.",160,230,BLANCO,127,1);
   print("Cruza las salidas y encuentra las 4 gemas.",160,244,BLANCO,127,1);
   print("F2: guardar. F3: cargar. M: sonido.",160,258,BLANCO,127,1);
-  print("Azul: elixir. Morado: veneno.",160,272,BLANCO,127,1);
-  print("Dorado: espada. Verde: vida extra.",160,286,BLANCO,127,1);
+  print("Azul: elixir. Morado: veneno.",160,269,BLANCO,127,1);
+  print("Dorado: espada. Verde: vida extra.",160,279,BLANCO,127,1);
+  print("Escudo plateado: para un golpe.",160,287,BLANCO,127,1);
   while(mb) { MouseStat(); Musica(); }
   raw_key=0;
   while(!raw_key&&!mb) { MouseStat(); Musica(); }
@@ -2776,7 +2812,7 @@ void render_mapa(char cuarto) {
     for(x=1;x<=19;x++) {
       i=Celda(x,y);
       tipo=Objeto(cuarto,x,y);
-      fondo_encima[i]=(tipo&&tipo<=CORAZON)?tipo+36:0;
+      fondo_encima[i]=(tipo&&tipo<=ESCUDO)?tipo+36:0;
       fondo_variante[i]=rand()%4;
     }
   for(i=0;i<5;i++) {
@@ -2791,6 +2827,7 @@ void dibuja_cuarto(void) {
   for(y=0;y<480;y++) CopiaVGA(0,y,barra_fondo+(y<<5),32);
   for(y=0;y<15;y++)
     for(x=1;x<=19;x++) CopiaCelda(x,y);
+  MuestraEscudo();
   energia(0,1);
   show_vidas(0,1);
 }
@@ -2903,15 +2940,19 @@ void siembra_objetos(void) {
     {11,8,3,ELIXIR}, {12,9,10,ELIXIR}, {13,9,11,AMULETO},
     {14,16,8,VENENO}, {16,11,8,ELIXIR}, {18,11,12,CORAZON},
     {19,8,8,ELIXIR}, {19,17,10,VENENO}, {22,8,7,ELIXIR},
-    {23,13,10,VENENO}, {24,7,4,CORAZON}
+    {23,13,10,VENENO}, {24,7,4,CORAZON},
+    {11,14,8,ESCUDO}, {12,14,10,ESCUDO}, {16,7,3,ESCUDO}, {22,16,4,ESCUDO}
   };
+  char falta=~mapa[5], objeto, marca;
   int i;
-  if(mapa[5]&128) return;
+  if(!(falta&(MAPA_SIEMBRA_OBJETOS|MAPA_SIEMBRA_ESCUDOS))) return;
   for(i=0;i<sizeof(objetos)/sizeof(objetos[0]);i++) {
     char &celda=Objeto(objetos[i][0],objetos[i][1],objetos[i][2]);
-    if(!celda) celda=objetos[i][3];
+    objeto=objetos[i][3];
+    marca=objeto==ESCUDO?MAPA_SIEMBRA_ESCUDOS:MAPA_SIEMBRA_OBJETOS;
+    if((falta&marca)&&!celda) celda=objeto;
   }
-  mapa[5]|=128;
+  mapa[5]|=MAPA_SIEMBRA_OBJETOS|MAPA_SIEMBRA_ESCUDOS;
 }
 /* Funcion para abrir un juego deseado */
 void abre_mapa(char *filename) {
