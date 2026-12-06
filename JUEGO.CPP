@@ -125,9 +125,10 @@ void ToMain(void);
 void Termina(char error);
 void escribe(char *filename, int xx, int yy, char color);
 /* Variables globales:                                                     */
+void CapturaPantalla(void);
 const int mccx=6, mccy=8;     /* Donde se encuentra el centro del raton    */
 char TERMINADO;
-int far *banks;               /* Tabla para localizar si es necesario o no
+unsigned int banks[480*2];               /* Tabla para localizar si es necesario o no
                                  un cambio de banco.                       */
 struct tipos {
   signed int xx_dest, yy_dest;/* Destino del personaje                     */
@@ -144,6 +145,10 @@ struct tipos {
   unsigned char paleta;
 } sinf[MAX_GUYS];
 char gemas[4];
+const signed char dir_x[9]={0,0,1,1,1,0,-1,-1,-1};
+const signed char dir_y[9]={0,-1,-1,0,1,1,1,0,-1};
+#define EnCuarto(x,y) ((x)>=1&&(x)<=19&&(y)>=0&&(y)<15)
+#define Objeto(c,x,y) mapa[576*(c)+7+2*(19*(y)+(x)-1)]
 char sinf_0_vidas;
 char sinf_0_powr;
 char sinf_0_oldcuarto;
@@ -151,19 +156,20 @@ signed int sinf_0_oldcuarto_xx;
 signed int sinf_0_oldcuarto_yy;
 char nueva;                   /* Utilizada para saber si cambiar cuarto    */
 unsigned char current=0;      /* Indica que personaje se esta procesando   */
+static volatile char captura;
 char cambio, oldcambio;       /* Tipo de cursor de mouse, y                */
 int cursor, oldcursor;        /* posicion donde se encuentra el cursor     */
 char procesos, stop;          /* Variables para detener todo               */
 char dark;                    /* Grado de oscuridad en el cuarto           */
-int curbank, oldbank;         /* Variables que indican bancos              */
-unsigned long iq, iq_heroe, iq_etiqueta, iq_hit; /* Cuenta ticks del reloj */
-unsigned long p_hit[MAX_GUYS];/* Cuando golpeo un personaje                */
+int curbank;         /* Variables que indican bancos              */
+volatile unsigned int iq, iq_heroe, iq_etiqueta, iq_hit; /* Cuenta ticks del reloj */
+unsigned int p_hit[MAX_GUYS];/* Cuando golpeo un personaje                */
 int mx,my,mb;                 /* Indican la posicion actual y la antigua   */
 int mxk=0,myk=0,mbk;          /* posicion del mouse y sus botones          */
 int mx_celda,my_celda;        /* Posicion del mouse en celdas de 32x32     */
-int raw_key;                  /* Estado del teclado                        */
+volatile int raw_key;                  /* Estado del teclado                        */
  /* Tabla de estado de las flechas, CTRL, ALT y TAB                        */
-int key_table[7] = {0,0,0,0,0,0,0};
+volatile int key_table[7] = {0,0,0,0,0,0,0};
 char MOUSE_ACTIVO=0;          /* es != 0 si el mouse esta instalado        */
 char MOUSE=0;                 /* es != 0 si el mouse esta activo           */
 char ETIQUETA=0;              /* es != 0 si la etiqueta esta activa        */
@@ -278,9 +284,11 @@ void MouseStat(void) {
 }
 /* Funcion para inicializar los bancos de la memoria de video              */
 void InitBanks(void) {
-  for(int tmp = 0; tmp<480;tmp++){
-    banks[tmp*2] = (unsigned int)((((unsigned long)tmp<<9)+((unsigned long)tmp<<7)) / 65535l);
-    banks[tmp*2+1] = (unsigned int)((((unsigned long)tmp<<9)+((unsigned long)tmp<<7)) - ((unsigned long)(banks[tmp*2]) * 65536l));
+  unsigned long pixel=0;
+  int y;
+  for(y=0;y<480;y++,pixel+=640) {
+    banks[y*2]=(unsigned int)(pixel>>16);
+    banks[y*2+1]=(unsigned int)pixel;
   }
 }
 /* Funcion que espera al retazo vertical                                   */
@@ -320,6 +328,7 @@ void SetVGA(void) {
   }
   if(estadol!=0x4F) Termina(3);
   if(estadoh) Termina(3);
+  curbank=0;
 }
 /* Funcion para entrar al modo de video Texto 0003h                        */
 void SetTxt(void) {
@@ -331,8 +340,8 @@ void SetTxt(void) {
 /* Cargar la paleta de video a una variable                                */
 void readpalette(int inicio, int numero, p_rec paleta) {
   unsigned int i;
-  if ((inicio>256) | (inicio<0) | ((inicio+numero)>256)) return;
-  for (i=inicio;i<=(inicio+numero);i++) {
+  if ((inicio>256) || (inicio<0) || ((inicio+numero)>256)) return;
+  for (i=inicio;i<(inicio+numero);i++) {
     asm cli;
     outportb(DACREAD,i);
     paleta[i][0] = inportb(DACDATA);
@@ -346,7 +355,7 @@ void loadpalette(int inicio, int numero, const p_rec paleta) {
   unsigned int i;
   if ((inicio>256) || (inicio<0) || ((inicio+numero)>256)) return;
   WaitRetrace();
-  for (i=inicio;i<=(inicio+numero);i++) {
+  for (i=inicio;i<(inicio+numero);i++) {
     asm cli;
     outportb(DACWRITE,i);
     outportb(DACDATA,paleta[i][0]);
@@ -355,222 +364,58 @@ void loadpalette(int inicio, int numero, const p_rec paleta) {
     asm sti;
   }
 }
-/* Funcion para mover una zona de la memoria en el buffer a VGA            */
-void BufToVGA(int x, int y) {
-  unsigned char far *video = (unsigned char far *) 0xA0000000l;
-  unsigned int offs;
-  unsigned int bank = banks[y<<1];
-  unsigned int offi = banks[(y<<1)+1];
-if(x < 0||x > 639) goto skip;
-if(y < 0||y > 479) goto skip;
-  asm {
-    mov dx, bank
-    mov bx, offi
-    add bx, x
-    adc dx, 0
-    mov offs, bx
-    mov bank, dx
-  }
+/* El acarreo en el offset indica un cambio de banco. */
+char far *PixelVGA(int x, int y) {
+  unsigned int fila=banks[y*2+1];
+  unsigned int offs=fila+x;
+  unsigned int bank=banks[y*2]+(offs<fila);
   if(bank!=curbank) ToBank(bank);
-  if(bank==0) *(video+offs) = *(v_buffer1+offs);
-  else if(bank==1) *(video+offs) = *(v_buffer2+offs);
-       else if(bank==2) *(video+offs) = *(v_buffer3+offs);
-	    else if(bank==3) *(video+offs) = *(v_buffer4+offs);
-		 else *(video+offs) = *(v_buffer5+offs); /**/
-
-skip:
+  return (char far *)MK_FP(0xA000,offs);
 }
-/* Funcion para mover la memoria en el buffer a VGA                        */
+void PPVGA(int x, int y, char color) {
+  if((unsigned int)x<640&&(unsigned int)y<480)
+    *PixelVGA(x,y)=color;
+}
+char GPVGA(int x, int y) {
+  if((unsigned int)x>=640||(unsigned int)y>=480) return 0;
+  return *PixelVGA(x,y);
+}
+char *BancoVirtual(unsigned int banco) {
+  if(banco==0) return v_buffer1;
+  if(banco==1) return v_buffer2;
+  if(banco==2) return v_buffer3;
+  if(banco==3) return v_buffer4;
+  return v_buffer5;
+}
+char *PixelVirtual(int x, int y) {
+  unsigned int fila=banks[y*2+1], offs=fila+x;
+  return BancoVirtual(banks[y*2]+(offs<fila))+offs;
+}
 void SplitToVGA(void) {
-char far *video = (char far *)0xA0000000l;
-char far *videof = (char far *)0xA000ffffl;
-WaitRetrace();
-asm {
-  cli
-  mov ax, 0x4F05
-  mov bx, 0x0000
-  mov dx, 0
-  mov curbank, dx
-  sti
-  int 0x10
-}
-_fmemcpy(video, v_buffer1,65535u);
-*videof = *(v_buffer1+0xffff);
-asm {
-  cli
-  mov ax, 0x4F05
-  mov bx, 0x0000
-  mov dx, 1
-  mov curbank, dx
-  int 0x10
-  sti
-}
-_fmemcpy(video, v_buffer2,65535u);
-*videof = *(v_buffer2+0xffff);
-asm {
-  cli
-  mov ax, 0x4F05
-  mov bx, 0x0000
-  mov dx, 2
-  mov curbank, dx
-  int 0x10
-  sti
-}
-_fmemcpy(video, v_buffer3,65535u);
-*videof = *(v_buffer3+0xffff);
-asm {
-  cli
-  mov ax, 0x4F05
-  mov bx, 0x0000
-  mov dx, 3
-  mov curbank, dx
-  int 0x10
-  sti
-}
-_fmemcpy(video, v_buffer4,65535u);
-*videof = *(v_buffer4+0xffff);
-asm {
-  cli
-  mov ax, 0x4F05
-  mov bx, 0x0000
-  mov dx, 4
-  mov curbank, dx
-  int 0x10
-  sti
-}
-_fmemcpy(video, v_buffer5,65535u);
-*videof = *(v_buffer5+0xffff);
-energia(0,1);
-show_vidas(0,1);
-}
-/* Funcion para escribir un pixel directo a memoria de video */
-void PPVGA (int x, int y, char color) {
-unsigned int offs;
-unsigned int bank = banks[y<<1];
-unsigned int offi = banks[(y<<1)+1];
-if(x < 0||x > 639) goto skip;
-if(y < 0||y > 479) goto skip;
-asm {
-	mov dx, bank
-	mov bx, offi
-	add bx, x
-	adc dx, 0
-	mov offs, bx
-	cmp dx, curbank
-	je noc
-	mov curbank, dx
-	push 0x4F05
-	pop ax	   /* Para el cambio de bancos en VESA */
-	xor bx, bx
-	int 0x10
-	}
-noc:
-asm     {
-	push 0xA000
-	pop es
-	mov di, offs
-	mov al, color
-	stosb
-	sti
-	}
-skip:
-}
-/* Funcion para escribir un pixel al buffer de video                       */
-int PutPixel(int x, int y, char color, char donde) {
-  if(donde) {
-    PPVGA(x,y,color);
-    return(1);
+  char far *video=(char far *)MK_FP(0xA000,0);
+  char far *ultimo=(char far *)MK_FP(0xA000,0xFFFF);
+  int banco;
+  WaitRetrace();
+  for(banco=0;banco<4;banco++) {
+    ToBank(banco);
+    memcpy(video,BancoVirtual(banco),65535u);
+    *ultimo=BancoVirtual(banco)[65535u];
   }
-  unsigned int offs;
-  unsigned int bank = banks[y<<1];
-  unsigned int offi = banks[(y<<1)+1];
-if(x < 0||x > 639) goto skip;
-if(y < 0||y > 479) goto skip;
-
-  asm {
-    mov dx, bank
-    mov bx, offi
-    add bx, x
-    adc dx, 0
-    mov offs, bx
-    mov bank, dx
-  }
-  if(bank==0) *(v_buffer1+offs) = color;
-  else if(bank==1) *(v_buffer2+offs) = color;
-       else if(bank==2) *(v_buffer3+offs) = color;
-	    else if(bank==3) *(v_buffer4+offs) = color;
-		 else *(v_buffer5+offs) = color;
-skip:
-return(0);
+  ToBank(4);
+  memcpy(video,v_buffer5,45056u);
+  energia(0,1);
+  show_vidas(0,1);
 }
-
-char GPVGA (int x, int y) {
-unsigned int offs;
-unsigned int bank = banks[y<<1];
-unsigned int offi = banks[(y<<1)+1];
-char color;
-if(x < 0||x > 639) goto skip;
-if(y < 0||y > 479) goto skip;
-asm {
-	mov dx, bank
-	mov bx, offi
-	add bx, x
-	adc dx, 0
-	mov offs, bx
-	cmp dx, curbank
-	je noc
-	mov curbank, dx
-	push 0x4F05
-	pop ax	   /* Para el cambio de bancos en VESA */
-	xor bx, bx
-	int 0x10
-	}
-noc:
-asm     {
-	push 0xA000
-	pop es
-	mov di, offs
-	mov al, [es:di]
-	mov color, al
-	sti
-	}
-skip:
-return(color);
+void PutPixel(int x, int y, char color, char donde) {
+  if((unsigned int)x>=640||(unsigned int)y>=480) return;
+  if(donde) PPVGA(x,y,color);
+  else *PixelVirtual(x,y)=color;
 }
-/* Funcion devolver el valor de un pixel en memoria de buffer */
 char GetPixel(int x, int y, char donde) {
-  if(donde) return(GPVGA(x,y));
-  char color;
-  unsigned int offs;
-  unsigned int bank = banks[y<<1];
-  unsigned int offi = banks[(y<<1)+1];
-  asm {
-    mov dx, bank
-    mov bx, offi
-    add bx, x
-    adc dx, 0
-    mov offs, bx
-    mov bank, dx
-  }
-  if(bank==0) color = *(v_buffer1+offs);
-  else if(bank==1) color  = *(v_buffer2+offs);
-       else if(bank==2) color  = *(v_buffer3+offs);
-	    else if(bank==3) color = *(v_buffer4+offs);
-		 else color = *(v_buffer5+offs); /**/
-return color;
+  if((unsigned int)x>=640||(unsigned int)y>=480) return 0;
+  if(donde) return GPVGA(x,y);
+  return *PixelVirtual(x,y);
 }
-
-/* Funcion que hace cambios de pantalla deslizandola */
-void splitslide(void) {
-int x,y;
-   WaitRetrace();
-   for(y=0;y<480;y+=2)
-     for(x=32;x<640;x++)  PPVGA(x,y,GetPixel(x,y,0));
-   WaitRetrace();
-   for(y=479;y>1;y-=2)
-     for(x=33;x<640;x++)  PPVGA(x,y,GetPixel(x,y,0));
-}
-/* Funcion para escribir texto en la pantalla utilizando el texto de BIOS  */
 void print(char *texto,int xplus,int yplus, char color, char fondo, char donde) {
   char far *BIOSfont = (char far *)0xF000FA6EL;
   char far *work_char;
@@ -621,15 +466,8 @@ void PutTxt(char *texto,int xplus,int yplus, char color, char fondo, char donde)
 /* Funcion que utiliza el reloj interno de la computadora (18.2 ticks/seg
    para hacer una pausa de tiempo                                          */
 void timer(int ticks) {
-  /* El valor del reloj esta en: 0000:046Ch                                */
-  unsigned char far *reloj = (unsigned char far *)0x0000046C;
-  unsigned int ahora;
-  /* Obtener el reloj actual                                               */
-  ahora = *reloj;
-  /* Esperar hasta que el tiempo halla pasado el tiempo actual mas        */
-  /* el tiempo deseado de espera. Cada tick es aproximadamente 55 miliseg.*/
-  /* mientras no se acelere el reloj de la maquina.                       */
-  while(abs(*reloj - ahora) < ticks);
+  unsigned int ahora=iq_hit;
+  while((unsigned int)(iq_hit-ahora)<ticks);
 }
 /* Funcion que desactiva el raton  */
 void MouseOff(void) {
@@ -773,6 +611,7 @@ char r, g, b, q;
 }
 /* Funcion para dibujar el mouse                                           */
 void MouseStuff(void) {
+CapturaPantalla();
 if((MOUSE_ACTIVO)&&(MOUSE)) {
   unsigned int offs;
   unsigned int bank;
@@ -841,36 +680,31 @@ if((MOUSE_ACTIVO)&&(MOUSE)) {
 }
 /* Funcion que guartda en un BMP tipo RAW la pantalla de video  */
 void save_BMP(char *nombre) {
-FILE *archivo;
-unsigned char far *video = (unsigned char far *) 0xA0000000l;
-char UNMOUSE=0;
-char UNETIQUETA=0;
-if(ETIQUETA) {
+  FILE *archivo;
+  char far *video=(char far *)MK_FP(0xA000,0);
+  char cursor_visible=MOUSE, etiqueta_visible=ETIQUETA;
+  int banco;
+  archivo=fopen(nombre,"wb");
+  if(!archivo) return;
   EtiquetaOff();
-  UNETIQUETA=1;
-}
-if(MOUSE) {
   MouseOff();
-  UNMOUSE=1;
+  for(banco=0;banco<5;banco++) {
+    ToBank(banco);
+    if(banco==4) fwrite(video,1,45056u,archivo);
+    else {
+      fwrite(video,1,32768u,archivo);
+      fwrite((char far *)MK_FP(0xA000,0x8000),1,32768u,archivo);
+    }
+  }
+  fclose(archivo);
+  if(cursor_visible) MouseOn();
+  if(etiqueta_visible) EtiquetaOn(mx,my-10);
 }
-archivo = fopen(nombre, "w+b");
-ToBank(0);
-fwrite(video, 65535u, 1, archivo);
-fwrite(video+65535u, 1, 1, archivo);
-ToBank(1);
-fwrite(video, 65535u, 1, archivo);
-fwrite(video+65535u, 1, 1, archivo);
-ToBank(2);
-fwrite(video, 65535u, 1, archivo);
-fwrite(video+65535u, 1, 1, archivo);
-ToBank(3);
-fwrite(video, 65535u, 1, archivo);
-fwrite(video+65535u, 1, 1, archivo);
-ToBank(4);
-fwrite(video, 45056u, 1, archivo);
-fclose(archivo);
-if(UNMOUSE) MouseOn();
-if(UNETIQUETA) EtiquetaOn(mx,my-10);
+void CapturaPantalla(void) {
+  if(captura) {
+    captura=0;
+    save_BMP("SCREEN.RAW");
+  }
 }
 /* Funcion interrupcion que contiene a la nueva interrupcion del reloj
    Esta funcion es ejecutada en cada tick del reloj de la PC               */
@@ -889,14 +723,14 @@ void interrupt New_Key_Int(...) {
 static int oldraw_key;        /* Antiguo estado del teclado                */
 
   asm {
-    sti                    /* Re-activa las interrupciones                 */
     in al, KEY_BUFFER      /* Obtiene la tecla que se presiono             */
     xor ah, ah             /* Poner en cero el byte alto de ax             */
     mov raw_key, ax        /* Guarda la tecla en una variable global       */
     in al, KEY_CONTROL     /* Obtiene el registro de control               */
-    or al, 0x82            /* Modifica el registro de control y            */
+    mov ah, al
+    or al, 0x80            /* Modifica el registro de control y            */
     out KEY_CONTROL, al    /* escribe el nuevo valor en el mismo puerto    */
-    and al, 0x7F           /* Modifica de nuevo el registro de control,    */
+    mov al, ah           /* Modifica de nuevo el registro de control,    */
 			   /* esto resetea el flip-flop del teclado y asi  */
 			   /* se indica al hardware que ya se ha procesado */
 			   /* la tecla presionada y que esta listo para    */
@@ -908,9 +742,7 @@ static int oldraw_key;        /* Antiguo estado del teclado                */
     case MAKE_F12:   /* Captura la pantalla si se presiona F12 */
 		     if(oldraw_key!=MAKE_F12) {
 		       oldraw_key=MAKE_F12;
-		       ToGray();
-		       save_BMP("SCREEN.RAW");
-		       FadeIn(0,v_paleta);
+		       captura=1;
 		     }
 		     raw_key=0;  /* se libera la tecla */
 		     break;
@@ -1423,7 +1255,6 @@ void mov_sprites(char reset) {
      else {
        if(s[current].qspeed >= 1) s[current].qspeed=0;
        else s[current].qspeed++;
-       s[current].qspeed=rand()%(s[current].qspeed);
        if(!skip||s[current].qspeed==0) {
 	 yk=s[current].y;
 	 xk=s[current].x;
@@ -1445,7 +1276,7 @@ void mov_sprites(char reset) {
 	      else if(sinf[current].donde==6)  { xpic=x;    ypic=y+31; }
 	       else if(sinf[current].donde==7) { xpic=x;    ypic=y+16; }
 		else if(sinf[current].donde==8){ xpic=x;    ypic=y;    }
-	 if(!mapa[((cuarto<<9)+(cuarto<<6))+6+((((((ypic>>5)<<4)+((ypic>>5)<<1)+(ypic>>5))+((xpic>>5)-1))<<1)+1)]) {
+	 if(EnCuarto(xpic>>5,ypic>>5)&&!mapa[((cuarto<<9)+(cuarto<<6))+6+((((((ypic>>5)<<4)+((ypic>>5)<<1)+(ypic>>5))+((xpic>>5)-1))<<1)+1)]) {
 	     mapa[((cuarto<<9)+(cuarto<<6))+6+((((((ypic>>5)<<4)+((ypic>>5)<<1)+(ypic>>5))+((xpic>>5)-1))<<1)+1)]=current+99;
 	 }
 	   sinf[current].xx=xpic>>5;
@@ -1498,7 +1329,6 @@ char difa, difb, p=0, q=0;
  if(!reset) {
    if(qspeed[current] >= 1) qspeed[current]=0;
    else qspeed[current]++;
-   qspeed[current]=rand()%(qspeed[current]);
    if(qspeed[current]==0) {
      if(sinf[current].proceso!=2) oldproceso[current]=sinf[current].proceso;
      if(sinf[current].donde != sinf[current].vision) {
@@ -1566,29 +1396,22 @@ char difa, difb, p=0, q=0;
       }
 } /* Termina funcion gira_sprites() */
 void ataca(void) {
-int xx,yy;
-char posicion, vision;
-vision=sinf[0].vision;
- if(!(sinf[0].proceso&1)) {
-   for(posicion=0;posicion<8;posicion++) {
-    xx=sinf[0].xx;
-    yy=sinf[0].yy;
-    if(++vision>8) vision=0;
-    if(vision==1)            { xx;   yy--; }
-     else if(vision==2)      { xx++; yy--; }
-      else if(vision==3)     { xx++; yy;   }
-       else if(vision==4)    { xx++; yy++; }
-        else if(vision==5)   { xx;   yy++; }
-         else if(vision==6)  { xx--; yy++; }
-          else if(vision==7) { xx--; yy;   }
-           else if(vision==8){ xx--; yy--; }
-    if(mapa[((cuarto_activo<<9)+(cuarto_activo<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)]>99) {
-        sinf[0].chase=mapa[((cuarto_activo<<9)+(cuarto_activo<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)]-99;
-        break;
+  int i,dir=sinf[0].donde,x,y;
+  unsigned char objeto;
+  raw_key=0;
+  if(sinf[0].proceso&1) return;
+  for(i=0;i<8;i++) {
+    x=sinf[0].xx+dir_x[dir];
+    y=sinf[0].yy+dir_y[dir];
+    if(EnCuarto(x,y)) {
+      objeto=Objeto(cuarto_activo,x,y);
+      if(objeto>99&&objeto<99+MAX_GUYS) {
+        sinf[0].chase=objeto-99;
+        return;
+      }
     }
-   }
- }
- raw_key=0;
+    if(++dir>8) dir=1;
+  }
 }
 void enmarca(int x1,int y1,int x2,int y2, int donde, char q, char tipo) {
 int xx, yy, i;
@@ -1668,7 +1491,7 @@ void cambia_vision(char current) {
 }
 /* Funcion para poner en la pantalla las vidas que quedan */
 void show_vidas(char vidas,char reset) {
- static oldvidas=0;
+ static char oldvidas=0;
 if(!reset) {
  int xx,yy;
  char vida1=239;
@@ -1735,41 +1558,41 @@ int xxx,yyy,xx,yy;
      sinf[current].proceso=4;
      yy=yyy-1;
      xx=xxx-1;
-     if(!mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)]) goto next;
+     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) goto next;
      yy=yyy-1;
      xx=xxx;
-     if(!mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)]) goto next;
+     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) goto next;
      yy=yyy-1;
      xx=xxx+1;
-     if(!mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)]) goto next;
+     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) goto next;
      yy=yyy;
      xx=xxx-1;
-     if(!mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)]) goto next;
+     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) goto next;
      yy=yyy;
      xx=xxx+1;
-     if(!mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)]) goto next;
+     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) goto next;
      yy=yyy+1;
      xx=xxx-1;
-     if(!mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)]) goto next;
+     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) goto next;
      yy=yyy+1;
      xx=xxx;
-     if(!mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)]) goto next;
+     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) goto next;
      yy=yyy+1;
      xx=xxx+1;
-     if(!mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)]) goto next;
+     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) goto next;
      xx=xxx+((rand()%3)-1);
      yy=yyy+((rand()%3)-1);
 next:
      if(sinf[current].xx!=sinf[current].xx_old) xx=sinf[current].xx_old;
      if(sinf[current].yy!=sinf[current].yy_old) yy=sinf[current].yy_old;
-     if(!mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)]) {
+     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) {
        if(mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yyy<<4)+(yyy<<1)+yyy)+(xxx-1))<<1)+1)]<99) {
          sinf[current].xx_dest=xx;
          sinf[current].yy_dest=yy;
        }
        else {
-         sinf[mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yyy<<4)+(yyy<<1)+yyy)+(xxx-1))<<1)+1)]].xx_dest=xx;
-         sinf[mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yyy<<4)+(yyy<<1)+yyy)+(xxx-1))<<1)+1)]].yy_dest=yy;
+         sinf[(unsigned char)Objeto(cuarto,xxx,yyy)-99].xx_dest=xx;
+         sinf[(unsigned char)Objeto(cuarto,xxx,yyy)-99].yy_dest=yy;
        }
      }
    } /* Termina if(current+99!=current+99) */
@@ -1793,6 +1616,7 @@ int xx,yy,xxx,yyy;
 	else if(sinf[current].vision==6)  { yy=sinf[current].yy+1; xx=sinf[current].xx-1;}
 	 else if(sinf[current].vision==7) { yy=sinf[current].yy;   xx=sinf[current].xx-1;}
 	  else if(sinf[current].vision==8){ yy=sinf[current].yy-1; xx=sinf[current].xx-1;}
+   if(!EnCuarto(xx,yy)) { sinf[current].proceso&=251; return; }
    gema=mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)];
    if((gema>=80&&gema<=83) && current==0) {
      /* Borra la gema del dibujo: */
@@ -2538,8 +2362,8 @@ char curr;
 
      }
      /* Que hacer con el mouse: */
-     curr = mapa[((cuarto_activo<<9)+(cuarto_activo<<6))+6+((((((my>>1)&0xfff0)+((my>>4)&0xfffe)+(my>>5))+((mx>>5)-1))<<1)+1)];
-     if(curr>99) {                    /* Si hay un personaje en mapa[curr]: */
+     curr=EnCuarto(mx_celda,my_celda)?Objeto(cuarto_activo,mx_celda,my_celda):0;
+     if(curr>99&&curr<99+MAX_GUYS) {                    /* Si hay un personaje en mapa[curr]: */
        cambio=1;                      /* Cambiar el curso; y si se presiona */
        if(mb&1) sinf[0].chase=curr-99;/* el mouse izq., ir tras el personaje*/
      }
@@ -2687,8 +2511,10 @@ else PutTxt("Mouse No instalado",10,10,METAL,0,1);
 
 timer(5);
 raw_key=0;            /* Espera una */
-while((!raw_key)&&(!mb))
-  MouseStat();        /* tecla.     */
+while((!raw_key)&&(!mb)) {
+  MouseStat();
+  CapturaPantalla();
+}
 SetMouse(320, 240);
 while(!NULL) {
   FadeOut(0);
@@ -2769,7 +2595,7 @@ sinf_0_oldcuarto_yy=HEROE_Y_INICIAL;
            gemas_completas(0);
            if(!(sinf[current].proceso&1)) cambio_de_cuarto();
          }
-         else if(abs(iq_hit-p_hit[current])>30) golpea(current,0,0);
+         else if((unsigned int)(iq_hit-p_hit[current])>30) golpea(current,0,0);
          if(iq==0&&PANTALLA==P_PRINCIPAL) renova_sprites();
        }
      }
@@ -2957,7 +2783,6 @@ void reserva_memoria(void) {
  if(!(v_buffer3 = (char far *)farmalloc(65536l)))ERROR(1,1); /* Tercer banco  */
  if(!(v_buffer4 = (char far *)farmalloc(65536l)))ERROR(1,1); /* Cuaerto banco */
  if(!(v_buffer5 = (char far *)farmalloc(0xB000)))ERROR(1,1); /* Quinto banco  */
- if(!(banks = (int far *)farmalloc(960)))ERROR(1,2);
 
  /* Reservando memoria para los sprites:                                      */
  /* los sprites son de 32x32 bytes, en cuatro posiciones y cinco direcciones

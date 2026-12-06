@@ -20,6 +20,9 @@ their palette appended.
 With [DOSBox Staging](https://www.dosbox-staging.org): `dosbox --set "dosbox machine=svga_s3" JUEGO.EXE`, then click *Iniciar Juego*
 (start game). The game needs a mouse for its menus; arrows move the hero, `Enter` attacks.
 
+To rebuild, run `TCC -ml -a- -2 -K -O JUEGO.CPP` with Turbo C++ 3.0 in DOS or DOSBox.
+The compiler needs its `BIN`, `INCLUDE`, and `LIB` directories configured.
+
 ## Read more
 
 [Fantástico Laberinto](https://kronuz.com/projects/early-work/flab/) on my blog.
