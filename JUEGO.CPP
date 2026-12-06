@@ -97,6 +97,12 @@
 #define AZUL 179
 #define AMARILLO 192
 #define FONDO_ETIQUETA 12
+#define ELIXIR 84
+#define VENENO 85
+#define AMULETO 86
+#define CORAZON 87
+#define ENERGIA_MAXIMA 113
+#define VIDAS_MAXIMAS 3
 /* Definicion de tipos:                                                    */
 typedef char p_rec[256][3];   /* Estructura basica de la paleta rgb        */
 
@@ -930,6 +936,36 @@ void CapaFondo(char *dest, unsigned char tipo, char variante) {
       if(opaco||color) dest[(y<<5)+x]=color-sombra;
     }
 }
+void CapaObjeto(char *dest, char objeto) {
+  static const char dibujo[4][13][14]={
+    {".....22......",".....22......","....1111.....","....1331.....",
+     "...133331....","..13343331...","..13444431...","..13434431...",
+     "..13444431...","..13344331...","...133331....","....1111.....",
+     "............."},
+    {"....22.......","....22.......","...1111......","...13331.....",
+     "....1331.....","...133331....","...134431....","..13344331...",
+     "..13433431...","..13444331...","...133331....","....1111.....",
+     "............."},
+    {"......1......",".....141.....","....14441....","...1433341...",
+     "..143333341..",".14334433341.","1433444433341",".14334433341.",
+     "..143333341..","...1433341...","....14441....",".....141.....",
+     "......1......"},
+    {"...11...11...","..1441.1441..",".14334143341.",".14333433341.",
+     ".14333333341.","..143333341..","..143333341..","...1433341...",
+     "....14341....",".....141.....","......1......",".............",
+     "............."}
+  };
+  static const char colores[4][4]={
+    {176,139,183,254}, {223,139,221,253}, {129,139,195,251}, {144,147,151,250}
+  };
+  int x,y;
+  char pixel,indice=objeto-ELIXIR;
+  for(y=0;y<13;y++)
+    for(x=0;x<13;x++) {
+      pixel=dibujo[indice][y][x];
+      if(pixel!='.') dest[((y+9)<<5)+x+9]=colores[indice][pixel-'1'];
+    }
+}
 char EsArbol(int x, int y) {
   char tipo;
   if(!EnCuarto(x,y)) return 0;
@@ -998,7 +1034,8 @@ char *FondoCelda(int x, int y) {
         }
     CapaFondo(dest,Capa(cuarto_activo,x,y),variante&1);
     if(variante&4) CapaFondo(dest,71,(variante>>3)&1);
-    if(!EsArbol(x,y)||!CopaBosque(dest,x,y,variante))
+    if(fondo_encima[indice]>=ELIXIR+36) CapaObjeto(dest,fondo_encima[indice]-36);
+    else if(!EsArbol(x,y)||!CopaBosque(dest,x,y,variante))
       CapaFondo(dest,fondo_encima[indice],(variante>>1)&1);
     fondo_indice[slot]=indice;
   }
@@ -1117,7 +1154,7 @@ char libre(char sala, int x, int y, char personaje, char terreno=0) {
   if(!EnCuarto(x,y)) return 0;
   objeto=Objeto(sala,x,y);
   return !objeto||objeto==personaje+99||(terreno&&objeto>=99)||
-         (!personaje&&objeto>=80&&objeto<=83);
+         (!personaje&&objeto>=80&&objeto<=CORAZON);
 }
 char PasoLibre(char sala, int x, int y, char dir, char personaje, char terreno=0) {
   return (dir&1)&&libre(sala,x+dir_x[dir],y+dir_y[dir],personaje,terreno);
@@ -1173,6 +1210,7 @@ int BuscaRuta(char personaje, int tx, int ty, char modo, char *camino,
       xx=x+dir_x[dir]; yy=y+dir_y[dir];
       siguiente=Celda(xx,yy);
       nuevo=costo[indice]+1;
+      if(!personaje&&Objeto(sala,xx,yy)==VENENO&&(xx!=tx||yy!=ty)) nuevo+=12;
       if(nuevo<costo[siguiente]) {
         if(costo[siguiente]==32767) abiertos[n++]=siguiente;
         costo[siguiente]=nuevo;
@@ -1272,9 +1310,9 @@ void Musica(void) {
     45,0,52,57,55,52,48,0, 50,48,46,43,48,0,45,0
   };
   static const char bajo[8]={21,19,21,22,21,17,22,21};
-  static const char efectos[7][4]={
+  static const char efectos[8][4]={
     {0,0,0,0},{47,35,24,0},{36,30,18,0},{43,36,29,0},
-    {40,35,28,0},{48,52,57,0},{36,43,0,0}
+    {40,35,28,0},{48,52,57,0},{36,43,0,0},{52,57,64,0}
   };
   if(!opl||silencio) return;
   if((unsigned int)(iq_hit-p_nota)>=18) {
@@ -1305,6 +1343,33 @@ void PosicionActor(char personaje, int &x, int &y) {
   }
 }
 void golpea(char personaje, char tipo, char reset);
+void PierdeVida(void) {
+  if(sinf_0_vidas>0) sinf_0_vidas--;
+  if(!sinf_0_vidas) { sinf[0].energia=0; opciones_muerto(); }
+  else sinf[0].energia=ENERGIA_MAXIMA;
+}
+void RecogeObjeto(char objeto) {
+  tipos &h=sinf[0];
+  if(objeto<ELIXIR) {
+    gemas[objeto-80]=1;
+    Sonido(5);
+    return;
+  }
+  if(objeto==VENENO) {
+    Sonido(4);
+    if(h.energia<=24) PierdeVida();
+    else {
+      h.energia-=24;
+      herido[0]=1;
+      p_herida[0]=iq_hit;
+    }
+    return;
+  }
+  Sonido(7);
+  if(objeto==ELIXIR) h.energia=h.energia>ENERGIA_MAXIMA-40?ENERGIA_MAXIMA:h.energia+40;
+  if(objeto==AMULETO) sinf_0_powr=sinf_0_powr>108?126:sinf_0_powr+18;
+  if(objeto==CORAZON&&sinf_0_vidas<VIDAS_MAXIMAS) sinf_0_vidas++;
+}
 void Combate(char atacante, char victima) {
   tipos &a=sinf[atacante], &v=sinf[victima];
   int dano,ax,ay,vx,vy;
@@ -1346,9 +1411,7 @@ void Combate(char atacante, char victima) {
   else {
     Sonido(4);
     a.chase=0;
-    if(sinf_0_vidas>0) sinf_0_vidas--;
-    if(!sinf_0_vidas) { v.energia=0; opciones_muerto(); }
-    else v.energia=113;
+    PierdeVida();
   }
 }
 /* Cobarde, cazador, guardian y errante. */
@@ -1492,13 +1555,12 @@ void mov_sprites(char reset) {
        if(!current&&ruta_pos) ruta_pos--;
        objeto=Objeto(cuarto,x,y);
        Objeto(cuarto,x,y)=current+99;
-       if(!current&&objeto>=80&&objeto<=83) {
-         gemas[objeto-80]=1;
+       if(!current&&objeto>=80&&objeto<=CORAZON) {
          fondo_encima[Celda(x,y)]=0;
          fondo_indice[((y&1)<<2)+(x&3)]=-1;
          PutSprite(75,x,y,1,32);
          renova_sprites();
-         Sonido(5);
+         RecogeObjeto(objeto);
        }
      }
      else {
@@ -2278,7 +2340,8 @@ void Ayuda(void) {
   print("Clic derecho: parar. Enter: atacar.",160,230,BLANCO,127,1);
   print("Cruza las salidas y encuentra las 4 gemas.",160,244,BLANCO,127,1);
   print("F2: guardar. F3: cargar. M: sonido.",160,258,BLANCO,127,1);
-  print("Pulsa una tecla o haz clic para cerrar.",160,278,GRIS,127,1);
+  print("Azul: elixir. Morado: veneno.",160,272,BLANCO,127,1);
+  print("Dorado: espada. Verde: vida extra.",160,286,BLANCO,127,1);
   while(mb) { MouseStat(); Musica(); }
   raw_key=0;
   while(!raw_key&&!mb) { MouseStat(); Musica(); }
@@ -2713,7 +2776,7 @@ void render_mapa(char cuarto) {
     for(x=1;x<=19;x++) {
       i=Celda(x,y);
       tipo=Objeto(cuarto,x,y);
-      fondo_encima[i]=(tipo&&tipo<84)?tipo+36:0;
+      fondo_encima[i]=(tipo&&tipo<=CORAZON)?tipo+36:0;
       fondo_variante[i]=rand()%4;
     }
   for(i=0;i<5;i++) {
@@ -2832,6 +2895,24 @@ void abre_pasajes(void) {
     if(objeto==pasos[i][3]) objeto=0;
   }
 }
+/* El bit alto del encabezado indica que ya se sembraron los objetos. */
+void siembra_objetos(void) {
+  const char objetos[][4]={
+    {1,6,10,AMULETO}, {6,6,2,ELIXIR}, {6,16,2,CORAZON},
+    {7,5,8,ELIXIR}, {7,12,4,VENENO}, {8,13,5,VENENO},
+    {11,8,3,ELIXIR}, {12,9,10,ELIXIR}, {13,9,11,AMULETO},
+    {14,16,8,VENENO}, {16,11,8,ELIXIR}, {18,11,12,CORAZON},
+    {19,8,8,ELIXIR}, {19,17,10,VENENO}, {22,8,7,ELIXIR},
+    {23,13,10,VENENO}, {24,7,4,CORAZON}
+  };
+  int i;
+  if(mapa[5]&128) return;
+  for(i=0;i<sizeof(objetos)/sizeof(objetos[0]);i++) {
+    char &celda=Objeto(objetos[i][0],objetos[i][1],objetos[i][2]);
+    if(!celda) celda=objetos[i][3];
+  }
+  mapa[5]|=128;
+}
 /* Funcion para abrir un juego deseado */
 void abre_mapa(char *filename) {
 FILE *archivo;
@@ -2848,6 +2929,7 @@ if(fread(mapa,Cuarto(NUM_CUARTOS),1,archivo)!=1||
    fread(gemas,sizeof(gemas),1,archivo)!=1||
    cuarto_activo>=NUM_CUARTOS) Termina(4);
 abre_pasajes();
+siembra_objetos();
 nuevocuarto=sinf_0_oldcuarto=cuarto_activo;
 ultima_salida=0;
 fclose(archivo);
