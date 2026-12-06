@@ -39,6 +39,8 @@ leaves the old one on the tile the hero just walked from.
 | Shackle | Slows walking and takes three damage off each strike |
 | Veil | Makes the hero partially transparent and harder to notice |
 
+Some enemies leave a pickup on their last tile when defeated.
+
 To rebuild, run `TCC -ml -a- -2 -K -O JUEGO.CPP` with Turbo C++ 3.0 in DOS or DOSBox.
 The compiler needs its `BIN`, `INCLUDE`, and `LIB` directories configured.
 

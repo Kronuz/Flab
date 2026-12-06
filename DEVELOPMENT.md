@@ -57,6 +57,12 @@ Standard clerics retreat from the nearby hero. Five of the 23 spectral clerics o
 
 The map places seven blue elixirs, five purple vials, two gold amulets, and three green hearts on optional floor tiles. An elixir restores up to 40 energy, a vial deals 24 damage, an amulet adds two points of sword damage, and a heart restores a lost life. The route finder prefers a short detour around poison. All four gems are reachable with the poison tiles excluded.
 
-The black box above the energy bars is part of the original sidebar art. Four silver wards use that box to show the hero has protection. The next enemy strike spends the ward and clears its icon. The map header records whether each set of pickups has been added and whether a ward is active. A spent pickup stays gone across saves.
+The black box above the energy bars is part of the original sidebar art. The first version used it for a silver ward that absorbed one strike. The current game uses it as a one-piece equipment slot. A shield halves enemy damage on every hit, a sword adds five damage, boots speed up walking, a shackle slows walking and reduces damage by three, and a veil reduces visibility. Saves with a held ward load it as a shield.
 
-The cardinal DOSBox tour crossed 27 room boundaries and reached the original ending. It covers all four gems with roaming enemies disabled. The combat fixtures cover a temporarily blocked route, a cleric fleeing around a corner, the 32-pixel melee boundary, the pickup effects, and a saved ward absorbing exactly one strike.
+The cardinal DOSBox tour crossed 27 room boundaries and reached the original ending. It covers all four gems with roaming enemies disabled. The combat fixtures cover a temporarily blocked route, a cleric fleeing around a corner, the 32-pixel melee boundary, and the pickup effects.
+
+A gear swap drops the previous piece in the cell the hero just vacated. That cell belongs to the hero until the movement finishes. The source checks its ownership before starting the swap, and one cardinal step back recovers the piece. The save stores equipped gear in a spare map header field and dropped gear in the ordinary map cells.
+
+One tile took 28 updates in the boots test, 34 with an empty equipment slot, and 44 with the shackle. The veil draws alternating pixels of the hero's sprite and reduces the distance at which an enemy notices the hero.
+
+Eleven of the 84 enemies on the original map leave loot. An eligible enemy leaves its item on its occupied floor tile. Leaving a room or saving while a defeated enemy is still moving preserves the pending drop. Defeated actors and their loot use the same legacy map and save sizes.

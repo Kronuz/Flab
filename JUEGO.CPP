@@ -2911,16 +2911,36 @@ unsigned char personaje;
  if(!sinf[0].existe||sinf[0].cuarto!=cuarto_activo) Termina(4);
 }
 /* Funcion para limpiar un cuarto */
+char Botin(char personaje) {
+  const char objetos[2][6]={
+    {0,0,ELIXIR,VELO,ESCUDO,VENENO},
+    {0,0,ESPADA,ELIXIR,BOTAS,GRILLETE}
+  };
+  char tipo=sinf[personaje].tipo;
+  if(!personaje||tipo<2||tipo>5||(personaje+tipo)%5) return 0;
+  return objetos[(personaje/5)&1][tipo];
+}
+void RetiraPersonaje(char personaje, char visible) {
+  tipos &e=sinf[personaje];
+  if(Objeto(e.cuarto,e.xx,e.yy)==personaje+99) {
+    char objeto=Botin(personaje);
+    Objeto(e.cuarto,e.xx,e.yy)=objeto;
+    if(visible) RefrescaObjeto(e.xx,e.yy,objeto);
+  }
+  e.existe=e.proceso=e.chase=e.energia=0;
+}
 void clean_cuarto(char cuarto) {
   int x,y;
   unsigned char personaje;
+  for(personaje=1;personaje<MAX_GUYS;personaje++)
+    if(sinf[personaje].cuarto==cuarto&&sinf[personaje].existe==2)
+      RetiraPersonaje(personaje,0);
   for(y=0;y<15;y++)
     for(x=1;x<=19;x++)
       if((unsigned char)Objeto(cuarto,x,y)>=99) Objeto(cuarto,x,y)=0;
   for(personaje=0;personaje<MAX_GUYS;personaje++) {
     tipos &e=sinf[personaje];
     if(e.cuarto!=cuarto) continue;
-    if(e.existe==2) { e.existe=0; e.chase=0; }
     if(e.existe==1) {
       Objeto(cuarto,e.xx,e.yy)=personaje+99;
       e.xx_dest=e.xx_old=e.xx;
@@ -3035,9 +3055,13 @@ void save_mapa(char *filename) {
     memcpy(datos,mapa+Cuarto(sala),sizeof(datos));
     for(i=7;i<TAM_CUARTO;i+=2)
       if((unsigned char)datos[i]>=99) datos[i]=0;
-    for(p=0;p<MAX_GUYS;p++)
-      if(sinf[p].existe==1&&sinf[p].cuarto==sala)
-        datos[7+2*Celda(sinf[p].xx,sinf[p].yy)]=p+99;
+    for(p=0;p<MAX_GUYS;p++) {
+      tipos &e=sinf[p];
+      if(e.cuarto!=sala||!e.existe) continue;
+      i=7+2*Celda(e.xx,e.yy);
+      if(e.existe==1) datos[i]=p+99;
+      else if(Objeto(sala,e.xx,e.yy)==p+99) datos[i]=Botin(p);
+    }
     fwrite(datos,1,sizeof(datos),archivo);
   }
   fwrite(&cuarto_activo,sizeof(cuarto_activo),1,archivo);
@@ -3099,26 +3123,9 @@ if(cuenta==4) ganaste();
 }
 /* Para matar a un personaje hay que borrarlo del mapa y desactivarlo  */
 void kill(char personaje) {
-  int xpic, ypic;
-  if(sinf[personaje].existe==2&&!(sinf[personaje].proceso&1)) {
-   sinf[personaje].existe=0;
-   sinf[personaje].proceso=0;
-   sinf[personaje].chase=0;
-   sinf[personaje].energia=0;
-   xpic=sinf[personaje].xx;
-   ypic=sinf[personaje].yy;
-   if(cuarto==cuarto_activo) PutSprite(75,xpic,ypic,1,32);
-   if(mapa[Cuarto(cuarto)+6+(((((ypic<<4)+(ypic<<1)+ypic)+(xpic-1))<<1)+1)]==personaje+99) {
-      mapa[Cuarto(cuarto)+6+(((((ypic<<4)+(ypic<<1)+ypic)+(xpic-1))<<1)+1)]=0;
-   }
-   xpic=sinf[personaje].xx_old;
-   ypic=sinf[personaje].yy_old;
-   if(cuarto==cuarto_activo) PutSprite(75,xpic,ypic,1,32);
-   if(mapa[Cuarto(cuarto)+6+(((((ypic<<4)+(ypic<<1)+ypic)+(xpic-1))<<1)+1)]==personaje+99) {
-      mapa[Cuarto(cuarto)+6+(((((ypic<<4)+(ypic<<1)+ypic)+(xpic-1))<<1)+1)]=0;
-   }
-  }
-} /* Termina funcion kill() */
+  tipos &e=sinf[personaje];
+  if(e.existe==2&&!(e.proceso&1)) RetiraPersonaje(personaje,e.cuarto==cuarto_activo);
+}
 
 /* Funcion que sirve para leer de los archivos del juego, los datos necesarios*/
 void LeeRecurso(char *nombre, char *destino, unsigned int bytes) {
