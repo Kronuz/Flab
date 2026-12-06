@@ -145,6 +145,7 @@ char gemas[4];
 const signed char dir_x[9]={0,0,1,1,1,0,-1,-1,-1};
 const signed char dir_y[9]={0,-1,-1,0,1,1,1,0,-1};
 int ruta_x, ruta_y, ruta_pos, ruta_largo;
+unsigned int p_ruta;
 char ruta[CELDAS];
 char sinf_0_vidas;
 char sinf_0_powr;
@@ -1111,15 +1112,15 @@ int distancia(int x, int y, int xx, int yy) {
   int dx=abs(x-xx),dy=abs(y-yy);
   return dx>dy?dx:dy;
 }
-char libre(char sala, int x, int y, char personaje) {
+char libre(char sala, int x, int y, char personaje, char terreno=0) {
   unsigned char objeto;
   if(!EnCuarto(x,y)) return 0;
   objeto=Objeto(sala,x,y);
-  return !objeto||objeto==personaje+99||
+  return !objeto||objeto==personaje+99||(terreno&&objeto>=99)||
          (!personaje&&objeto>=80&&objeto<=83);
 }
-char PasoLibre(char sala, int x, int y, char dir, char personaje) {
-  return (dir&1)&&libre(sala,x+dir_x[dir],y+dir_y[dir],personaje);
+char PasoLibre(char sala, int x, int y, char dir, char personaje, char terreno=0) {
+  return (dir&1)&&libre(sala,x+dir_x[dir],y+dir_y[dir],personaje,terreno);
 }
 int Heuristica(int x, int y, int tx, int ty, char vecino) {
   int dx=abs(x-tx), dy=abs(y-ty);
@@ -1130,12 +1131,12 @@ int Heuristica(int x, int y, int tx, int ty, char vecino) {
   return dx+dy;
 }
 /* A* comparte su espacio de trabajo entre el heroe y los enemigos. */
-int BuscaRuta(char personaje, int tx, int ty, char vecino, char *camino) {
+int BuscaRuta(char personaje, int tx, int ty, char vecino, char *camino, char terreno=0) {
   static int costo[CELDAS], abiertos[CELDAS];
   static char padre[CELDAS];
   int i,n=1,indice,origen,x,y,xx,yy,siguiente,mejor,puntos,minimo,nuevo,largo=0;
   char dir,sala=sinf[personaje].cuarto,primero=0;
-  if(!EnCuarto(tx,ty)||(!vecino&&!libre(sala,tx,ty,personaje))) return 0;
+  if(!EnCuarto(tx,ty)||(!vecino&&!libre(sala,tx,ty,personaje,terreno))) return 0;
   origen=Celda(sinf[personaje].xx,sinf[personaje].yy);
   for(i=0;i<CELDAS;i++) costo[i]=32767;
   abiertos[0]=origen;
@@ -1161,7 +1162,7 @@ int BuscaRuta(char personaje, int tx, int ty, char vecino, char *camino) {
       return camino?largo:primero;
     }
     for(dir=1;dir<=7;dir+=2) {
-      if(!PasoLibre(sala,x,y,dir,personaje)) continue;
+      if(!PasoLibre(sala,x,y,dir,personaje,terreno)) continue;
       xx=x+dir_x[dir]; yy=y+dir_y[dir];
       siguiente=Celda(xx,yy);
       nuevo=costo[indice]+1;
@@ -1180,6 +1181,7 @@ void Destino(char personaje, char dir) {
 }
 void cancela_ruta(void) {
   ruta_x=ruta_pos=ruta_largo=0;
+  p_ruta=iq_hit-8;
   nueva=salida_ruta=0;
 }
 char Enemigo(int x, int y) {
@@ -1738,7 +1740,8 @@ char Salida(char sala, int x, int y, char dir, char personaje) {
   if(dir==3) x=1;
   if(dir==5) y=0;
   if(dir==7) x=19;
-  if(Objeto(destino,x,y)) return 0;
+  /* Un personaje puede estar de paso al otro lado. */
+  if(Objeto(destino,x,y)) return (unsigned char)Objeto(destino,x,y)>=99?2:0;
   if(Objeto(sala,sinf[personaje].xx,sinf[personaje].yy)==personaje+99)
     Objeto(sala,sinf[personaje].xx,sinf[personaje].yy)=0;
   Objeto(destino,x,y)=personaje+99;
@@ -2465,16 +2468,20 @@ void IO_check(void) {
     }
     else if(ruta_x) {
       if(h.xx==ruta_x&&h.yy==ruta_y) {
-        dir=salida_ruta;
-        cancela_ruta();
-        nueva=dir;
+        if(salida_ruta) nueva=salida_ruta;
+        else cancela_ruta();
       }
       else {
-        if(ruta_pos&& !PasoLibre(cuarto_activo,h.xx,h.yy,ruta[ruta_pos-1],0))
+        if(ruta_pos&&!PasoLibre(cuarto_activo,h.xx,h.yy,ruta[ruta_pos-1],0))
           ruta_largo=0;
-        if(!ruta_largo) ruta_pos=ruta_largo=BuscaRuta(0,ruta_x,ruta_y,0,ruta);
-        if(ruta_pos) Destino(0,ruta[ruta_pos-1]);
-        else cancela_ruta();
+        if(!ruta_largo&&(unsigned int)(iq_hit-p_ruta)>=8) {
+          p_ruta=iq_hit;
+          ruta_pos=ruta_largo=BuscaRuta(0,ruta_x,ruta_y,0,ruta);
+          if(!ruta_largo) ruta_pos=ruta_largo=BuscaRuta(0,ruta_x,ruta_y,0,ruta,1);
+          if(!ruta_largo) cancela_ruta();
+        }
+        if(ruta_pos&&PasoLibre(cuarto_activo,h.xx,h.yy,ruta[ruta_pos-1],0))
+          Destino(0,ruta[ruta_pos-1]);
       }
     }
     else if(iq_heroe>=800) {
@@ -2485,7 +2492,7 @@ void IO_check(void) {
 }
 void cuarto_heroe(void) {
   if(nueva) {
-    Salida(cuarto_activo,sinf[0].xx,sinf[0].yy,nueva,0);
+    if(Salida(cuarto_activo,sinf[0].xx,sinf[0].yy,nueva,0)!=2) cancela_ruta();
     nueva=0;
   }
 }
