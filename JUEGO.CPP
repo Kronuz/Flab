@@ -3,7 +3,6 @@
 #include <dos.h>
 #include <mem.h>
 #include <alloc.h>
-#define INICIA_JUEGO 0
 /* MACROS: ////////////////////////////////////////////////////////////////*/
 #define LOW_BYTE(n) (n & 0x00ff)
 #define HI_BYTE(n) ((n>>8) & 0x00ff)
@@ -81,10 +80,6 @@
 #define CELDAS (ANCHO_CUARTO*ALTO_CUARTO)
 #define TAM_CUARTO (6+2*CELDAS)
 #define NUM_CUARTOS 25        /* Ahora son 25 cuartos      del 0 al 24     */
-#define CUARTO_INICIAL 12     /* Ahora es el cuarto 12     del 0 al 24     */
-#define HEROE_X_INICIAL 10    /* Lugar inicial del jugador principal en X  */
-#define HEROE_Y_INICIAL 7     /* Lugar inicial del jugador principal en Y  */
-#define VIDAS 3               /* Numero de vidas que tiene el heroe        */
 #define P_PRINCIPAL 1
 #define P_OPCIONES 2
 #define P_ABOUT 3
@@ -127,10 +122,9 @@ void ToMain(void);
 void Termina(char error);
 void escribe(char *filename, int xx, int yy, char color);
 /* Variables globales:                                                     */
-void CapturaPantalla(void);
 const int mccx=6, mccy=8;     /* Donde se encuentra el centro del raton    */
 char TERMINADO;
-unsigned int banks[480*2];               /* Tabla para localizar si es necesario o no
+unsigned int banks[480*2];    /* Tabla para localizar si es necesario o no
                                  un cambio de banco.                       */
 struct tipos {
   signed int xx_dest, yy_dest;/* Destino del personaje                     */
@@ -146,26 +140,28 @@ struct tipos {
   unsigned char proceso;      /* que esta haciendo en este momento?        */
   unsigned char paleta;
 } sinf[MAX_GUYS];
+typedef char tam_tipos[(sizeof(tipos)==21)?1:-1];
 char gemas[4];
 const signed char dir_x[9]={0,0,1,1,1,0,-1,-1,-1};
 const signed char dir_y[9]={0,-1,-1,0,1,1,1,0,-1};
-#define EnCuarto(x,y) ((x)>=1&&(x)<=19&&(y)>=0&&(y)<15)
-#define Objeto(c,x,y) mapa[576*(c)+7+2*(19*(y)+(x)-1)]
+int ruta_x, ruta_y, ruta_pos, ruta_largo;
+char ruta[CELDAS];
 char sinf_0_vidas;
 char sinf_0_powr;
 char sinf_0_oldcuarto;
 signed int sinf_0_oldcuarto_xx;
 signed int sinf_0_oldcuarto_yy;
-char nueva;                   /* Utilizada para saber si cambiar cuarto    */
+char nueva, salida_ruta, ultima_salida;                   /* Utilizada para saber si cambiar cuarto    */
 unsigned char current=0;      /* Indica que personaje se esta procesando   */
 static volatile char captura;
 char cambio, oldcambio;       /* Tipo de cursor de mouse, y                */
 int cursor, oldcursor;        /* posicion donde se encuentra el cursor     */
 char procesos, stop;          /* Variables para detener todo               */
 char dark;                    /* Grado de oscuridad en el cuarto           */
-int curbank;         /* Variables que indican bancos              */
+int curbank;                  /* Banco de video activo              */
 volatile unsigned int iq, iq_heroe, iq_etiqueta, iq_hit; /* Cuenta ticks del reloj */
-unsigned int p_hit[MAX_GUYS];/* Cuando golpeo un personaje                */
+unsigned int p_hit[MAX_GUYS], p_herida[MAX_GUYS], p_piensa[MAX_GUYS];
+char herido[MAX_GUYS];/* Cuando golpeo un personaje                */
 int mx,my,mb;                 /* Indican la posicion actual y la antigua   */
 int mxk=0,myk=0,mbk;          /* posicion del mouse y sus botones          */
 int mx_celda,my_celda;        /* Posicion del mouse en celdas de 32x32     */
@@ -192,8 +188,6 @@ char font[256][16];           /* Arreglo de un tipo de fuente              */
  char far *sprite1;
  char far *sprite2;
  char far *sprite3;
- char far *sprite4;
- char far *sprite5;
  char far *sprite6;
  char *mapa;
  char *botones;
@@ -212,11 +206,17 @@ int fondo_indice[8];
 #define Cuarto(c) ((c)*TAM_CUARTO)
 #define Celda(x,y) ((y)*ANCHO_CUARTO+(x)-1)
 #define Capa(c,x,y) mapa[Cuarto(c)+6+2*Celda(x,y)]
+#define Objeto(c,x,y) mapa[Cuarto(c)+7+2*Celda(x,y)]
+#define EnCuarto(x,y) ((x)>=1&&(x)<=ANCHO_CUARTO&&(y)>=0&&(y)<ALTO_CUARTO)
 
 char *FondoCelda(int x, int y);
 void dibuja_cuarto(void);
 void restaura_cuarto(void);
-
+void repinta_actor(void);
+void cancela_ruta(void);
+void cambia_vision(char personaje);
+void renova_sprites(void);
+void Ayuda(void);
 /* Funcion interrupcion para la antigua interrupcion del reloj             */
 void interrupt ( *Old_Isr_1Ch)(...);
 /* Funcion interrupcion para la antigua interrupcion del teclado           */
@@ -243,8 +243,8 @@ void ERROR(int err, int n) {
   switch(err) {
     case 1  : printf("\nERROR: No hay memoria: %d!", n); break;
     case 2  : printf("\nERROR: 1 - %d", n); break;
-    case 4  : printf("\nERROR: Archivo de juego incompleto o no encontrado"); break;
     case 3  : printf("\nERROR: Tarjeta de video no soportada"); break;
+    case 4  : printf("\nERROR: Archivo de juego incompleto o no encontrado"); break;
     default : printf("\nError desconocido"); break;
   }
   exit(err);
@@ -375,7 +375,7 @@ void loadpalette(int inicio, int numero, const p_rec paleta) {
     asm sti;
   }
 }
-/* El acarreo en el offset indica un cambio de banco. */
+/* El acarreo en el offset indica que el pixel cruza al banco siguiente. */
 char far *PixelVGA(int x, int y) {
   unsigned int fila=banks[y*2+1];
   unsigned int offs=fila+x;
@@ -415,6 +415,7 @@ char GetPixel(int x, int y, char donde) {
   if(x<32) return barra_fondo[(y<<5)+x];
   return FondoCelda(x>>5,y>>5)[((y&31)<<5)+(x&31)];
 }
+
 void print(char *texto,int xplus,int yplus, char color, char fondo, char donde) {
   char far *BIOSfont = (char far *)0xF000FA6EL;
   char far *work_char;
@@ -609,8 +610,10 @@ char r, g, b, q;
   }
 }
 /* Funcion para dibujar el mouse                                           */
+void CapturaPantalla(void);
 void MouseStuff(void) {
 CapturaPantalla();
+
 if((MOUSE_ACTIVO)&&(MOUSE)) {
   unsigned int offs;
   unsigned int bank;
@@ -975,183 +978,241 @@ void PutSprite(unsigned char tipo, int xx, int yy,char donde, char celda) {
 /* Para dibujar un sprite movil en (xx,yy) que habitaba en (x_old,y_old) */
 /* Este tipo de sprites se escriben directo a memoria                    */
 int movil(int x_old, int y_old, int xx, int yy,
-	  char far *tipo, char far *oldtipo, char split, char oldsplit, char paleta) {
+	  char far *tipo, char far *oldtipo, char split, char oldsplit, char paleta, char actor) {
 int x,y,nx,ny;
 char UNMOUSE=0;
 char UNETIQUETA=0;
-char mask[1024];
-  if((((mx+160>=xx)&&(mx<=xx+32))&&(((my-10)+8>=yy)&&((my-10)<=yy+32)))||
-     (((mx+160>=x_old)&&(mx<=x_old+32))&&(((my-10)+8>=y_old)&&((my-10)<=y_old+32)))) {
+char color;
+char reluce=herido[actor]&&(unsigned int)(iq_hit-p_herida[actor])<9;
+int nuevo_dx=split?-1:1, viejo_dx=oldsplit?-1:1;
+if(split) tipo+=31;
+if(oldsplit) oldtipo+=31;
+  if((((mx+160>=xx)&&(mx-6<xx+32))&&(((my-10)+8>=yy)&&((my-10)<=yy+32)))||
+     (((mx+160>=x_old)&&(mx-6<x_old+32))&&(((my-10)+8>=y_old)&&((my-10)<=y_old+32)))) {
     if(ETIQUETA) UNETIQUETA=1;
     EtiquetaOff();
   }
-  if((((mx+9>=xx)&&(mx<=xx+32))&&((my+17>=yy)&&(my<=yy+32))) ||
-    (((mx+9>=x_old)&&(mx<=x_old+32))&&((my+17>=y_old)&&(my<=y_old+32)))) {
+  if((((mx+26>=xx)&&(mx-6<xx+32))&&((my+24>=yy)&&(my-8<yy+32))) ||
+    (((mx+26>=x_old)&&(mx-6<x_old+32))&&((my+24>=y_old)&&(my-8<y_old+32)))) {
    if(MOUSE) UNMOUSE=1;
    MouseOff();
   }
- for(y=0;y<32;y++) for(x=0;x<32;x++) mask[(y<<5)+x]=0;
-  for(y=0;y<32;y++) for(x=0;x<32;x++) {
-   ny=y+(yy-y_old);
-   nx=x+(xx-x_old);
-   if((nx>=0&&nx<32)&&(ny>=0&&ny<32))
-   if(!split) {if(tipo[(y<<5)+x]) mask[(ny<<5)+nx] = 1;}
-   else {if(tipo[(y<<5)+(31-x)]) mask[(ny<<5)+nx] = 1;}
-}
-    for(y=0;y<32;y++)
-     for(x=0;x<32;x++)
-       if(!oldsplit) {
-	  if(!mask[(y<<5)+x]&&(oldtipo[(y<<5)+x]))
-	     if(x_old+x>31&&x_old+x<640) PPVGA(x_old+x,y_old+y,GetPixel(x_old+x,y_old+y,0));
-       }
-       else {
-	  if(!mask[(y<<5)+x]&&(oldtipo[(y<<5)+(31-x)]))
-	     if(x_old+x>31&&x_old+x<640) PPVGA(x_old+x,y_old+y,GetPixel(x_old+x,y_old+y,0));
-       }
-    for(y=0;y<32;y++)
-     for(x=0;x<32;x++) {
-      if(!split) {
-	if(tipo[(y<<5)+x]) {
-	  if(xx+x>31&&xx+x<640) {
-            if(tipo[(y<<5)+x]>=208&&tipo[(y<<5)+x]<=211)
-              PPVGA(xx+x,yy+y,tipo[(y<<5)+x]+paleta);
-            else
-              PPVGA(xx+x,yy+y,tipo[(y<<5)+x]);
-          }
-	}
-      }
-      else {
-	if(tipo[(y<<5)+(31-x)]) {
-	  if(xx+x>31&&xx+x<640) {
-            if(tipo[(y<<5)+(31-x)]>=208&&tipo[(y<<5)+(31-x)]<=211)
-              PPVGA(xx+x,yy+y,tipo[(y<<5)+(31-x)]+paleta);
-            else
-              PPVGA(xx+x,yy+y,tipo[(y<<5)+(31-x)]);
-          }
-	}
-      }
-    }
+ for(y=0;y<32;y++)
+   for(x=0;x<32;x++) {
+     if(!oldtipo[(y<<5)+x*viejo_dx]) continue;
+     nx=x+x_old-xx; ny=y+y_old-yy;
+     if((unsigned int)nx<32&&(unsigned int)ny<32&&tipo[(ny<<5)+nx*nuevo_dx])
+       continue;
+     if(x_old+x>=32&&x_old+x<640)
+       PPVGA(x_old+x,y_old+y,GetPixel(x_old+x,y_old+y,0));
+   }
+ for(y=0;y<32;y++)
+   for(x=0;x<32;x++) {
+     color=tipo[(y<<5)+x*nuevo_dx];
+     if(color&&xx+x>=32&&xx+x<640) {
+       if(reluce&&color!=96&&color!=239) color=232;
+       else if(color>=208&&color<=211) color+=paleta;
+       PPVGA(xx+x,yy+y,color);
+     }
+   }
  if(UNMOUSE) MouseOn();
  if(UNETIQUETA) EtiquetaOn(mx,my-10);
  return(0);
 }
-void ia_Random(char curr) {
- if(rand()%100==0&&!iq) {
-   sinf[curr].xx_dest = rand()%17+2;
-   sinf[curr].yy_dest = rand()%13+1;
-   sinf[curr].chase=0;
- }
+int distancia(int x, int y, int xx, int yy) {
+  int dx=abs(x-xx),dy=abs(y-yy);
+  return dx>dy?dx:dy;
 }
-void ia_Correr(char curr) {
- if(((int)sinf[0].xx-(int)sinf[curr].xx)<0)
-   sinf[curr].xx_dest = sinf[curr].xx+rand()%10;
- else sinf[curr].xx_dest = sinf[curr].xx-rand()%10;
- if(((int)sinf[0].yy-(int)sinf[curr].yy)<0)
-   sinf[curr].yy_dest = sinf[curr].yy+rand()%7;
- else sinf[curr].yy_dest = sinf[curr].yy-rand()%7;
- if(sinf[curr].xx_dest>19)sinf[curr].xx_dest=17;
- if(sinf[curr].xx_dest<2)sinf[curr].xx_dest=3;
- if(sinf[curr].yy_dest>15)sinf[curr].yy_dest=16;
- if(sinf[curr].yy_dest<1)sinf[curr].yy_dest=2;
- sinf[curr].chase=0;
+char libre(char sala, int x, int y, char personaje) {
+  unsigned char objeto;
+  if(!EnCuarto(x,y)) return 0;
+  objeto=Objeto(sala,x,y);
+  return !objeto||objeto==personaje+99||
+         (!personaje&&objeto>=80&&objeto<=83);
 }
-void ia_Seguir(char curr) {
- if(!(rand()%50)) {
-    if((rand()%3)) {
-       if((rand()%2)==1) sinf[curr].xx_dest = sinf[0].xx+1;
-       else sinf[curr].xx_dest = sinf[0].xx;
+char PasoLibre(char sala, int x, int y, char dir, char personaje) {
+  int dx=dir_x[dir], dy=dir_y[dir];
+  if(!libre(sala,x+dx,y+dy,personaje)) return 0;
+  /* Hay pasos diagonales entre paredes en el mapa original. */
+  return !dx||!dy||((unsigned char)Objeto(sala,x+dx,y)<99&&
+                    (unsigned char)Objeto(sala,x,y+dy)<99);
+}
+int Heuristica(int x, int y, int tx, int ty, char vecino) {
+  int dx=abs(x-tx), dy=abs(y-ty);
+  if(vecino) {
+    if(dx) dx--;
+    if(dy) dy--;
+  }
+  return dx>dy?10*dx+4*dy:10*dy+4*dx;
+}
+/* A* comparte su espacio de trabajo entre el heroe y los enemigos. */
+int BuscaRuta(char personaje, int tx, int ty, char vecino, char *camino) {
+  static int costo[CELDAS], abiertos[CELDAS];
+  static char padre[CELDAS];
+  int i,n=1,indice,origen,x,y,xx,yy,siguiente,mejor,puntos,minimo,nuevo,largo=0;
+  char dir,sala=sinf[personaje].cuarto,primero=0;
+  if(!EnCuarto(tx,ty)||(!vecino&&!libre(sala,tx,ty,personaje))) return 0;
+  origen=Celda(sinf[personaje].xx,sinf[personaje].yy);
+  for(i=0;i<CELDAS;i++) costo[i]=32767;
+  abiertos[0]=origen;
+  costo[origen]=0;
+  while(n) {
+    minimo=32767;
+    for(i=0;i<n;i++) {
+      indice=abiertos[i];
+      puntos=costo[indice]+Heuristica(indice%ANCHO_CUARTO+1,indice/ANCHO_CUARTO,tx,ty,vecino);
+      if(puntos<minimo) { minimo=puntos; mejor=i; }
     }
-    else sinf[curr].xx_dest = sinf[0].xx-1;
-    if((rand()%3)) {
-      if((rand()%3)||sinf[curr].xx_dest==sinf[0].xx) sinf[curr].yy_dest = sinf[0].yy+1;
-      else sinf[curr].yy_dest = sinf[0].yy;
+    indice=abiertos[mejor];
+    abiertos[mejor]=abiertos[--n];
+    x=indice%ANCHO_CUARTO+1; y=indice/ANCHO_CUARTO;
+    if(distancia(x,y,tx,ty)<=vecino) {
+      while(indice!=origen) {
+        dir=padre[indice];
+        if(camino) camino[largo]=dir;
+        largo++;
+        primero=dir;
+        indice-=dir_y[dir]*ANCHO_CUARTO+dir_x[dir];
+      }
+      return camino?largo:primero;
     }
-    else sinf[curr].yy_dest = sinf[0].yy-1;
- }
- else {
-   sinf[curr].xx_dest = sinf[0].xx;
-   sinf[curr].yy_dest = sinf[0].yy;
- }
- if(sinf[curr].yy_dest>14) sinf[curr].yy_dest=14;
- if(sinf[curr].yy_dest<0)  sinf[curr].yy_dest=0;
- if(sinf[curr].xx_dest>19) sinf[curr].xx_dest=19;
- if(sinf[curr].xx_dest<1)  sinf[curr].xx_dest=1;
- if(iq!=2) sinf[curr].chase=1;
+    for(dir=1;dir<=8;dir++) {
+      if(!PasoLibre(sala,x,y,dir,personaje)) continue;
+      xx=x+dir_x[dir]; yy=y+dir_y[dir];
+      siguiente=Celda(xx,yy);
+      nuevo=costo[indice]+((dir&1)?10:14);
+      if(nuevo<costo[siguiente]) {
+        if(costo[siguiente]==32767) abiertos[n++]=siguiente;
+        costo[siguiente]=nuevo;
+        padre[siguiente]=dir;
+      }
+    }
+  }
+  return 0;
 }
-/* Funcion que sirve par que los sprites persigan a el heroe */
-void seguir_heroe(void) {
-int curr;
- for(curr=1;curr<MAX_GUYS;curr++) {
-   /* El enemigo trata de ir a donde esta el heroe */
-   if((sinf[curr].chase==1)&&(sinf[curr].cuarto!=cuarto_activo)&&sinf[curr].existe) {
-     if(sinf[curr].cuarto==sinf_0_oldcuarto) {
-       if(iq==2) {
-	 sinf[curr].xx_dest=sinf_0_oldcuarto_xx;
-	 sinf[curr].yy_dest=sinf_0_oldcuarto_yy;
-	 if(sinf[curr].yy_dest>14) sinf[curr].yy_dest=14;
-	 if(sinf[curr].yy_dest<0)  sinf[curr].yy_dest=0;
-	 if(sinf[curr].xx_dest>19) sinf[curr].xx_dest=19;
-	 if(sinf[curr].xx_dest<1)  sinf[curr].xx_dest=1;
-       }
-       else {
-         ia_Random(curr);
-       }
-     }
-     else sinf[curr].chase=0;  /* si no puede, desiste */
-   }
-   if((sinf[curr].existe)&&(!sinf[curr].proceso)&&(sinf[curr].cuarto==cuarto_activo)) {
-     if(sinf[curr].tipo==2||sinf[curr].tipo==4) {
-       if(iq&&((((abs((int)sinf[0].xx-(int)sinf[curr].xx) < 2)&&(abs((int)sinf[0].yy-(int)sinf[curr].yy) < 2))||iq==2))) {
-         if(sinf[0].chase!=curr||rand()%20) ia_Seguir(curr);
-         else ia_Correr(curr);
-       }
-       else {
-         ia_Random(curr);
-       }
-     } /* Termina el tipo 2 y 4*/
-     if(sinf[curr].tipo==3) {
-       if((abs((int)sinf[0].xx-(int)sinf[curr].xx) < 4)&&
-	  (abs((int)sinf[0].yy-(int)sinf[curr].yy) < 4)) {
-         ia_Correr(curr);
-       }
-       else {
-         ia_Random(curr);
-       }
-     } /* Termina el tipo 3 */
-     if(sinf[curr].tipo==5) {
-       ia_Random(curr);
-     } /* Termina el tipo 5 */
-   } /*Termina proceso... */
- } /* Termina el ciclo for */
+void Destino(char personaje, char dir) {
+  sinf[personaje].xx_dest=sinf[personaje].xx+dir_x[dir];
+  sinf[personaje].yy_dest=sinf[personaje].yy+dir_y[dir];
+}
+void cancela_ruta(void) {
+  ruta_x=ruta_pos=ruta_largo=0;
+  nueva=salida_ruta=0;
+}
+char Enemigo(int x, int y) {
+  unsigned char objeto;
+  if(!EnCuarto(x,y)) return 0;
+  objeto=Objeto(cuarto_activo,x,y);
+  if(objeto>99&&objeto<99+MAX_GUYS&&sinf[objeto-99].existe==1)
+    return objeto-99;
+  return 0;
+}
+void golpea(char personaje, char tipo, char reset);
+void Combate(char atacante, char victima) {
+  tipos &a=sinf[atacante], &v=sinf[victima];
+  int dano;
+  unsigned char anterior=current;
+  a.xx_dest=v.xx;
+  a.yy_dest=v.yy;
+  cambia_vision(atacante);
+  Destino(atacante,0);
+  if(a.vision!=a.donde) {
+    /* Gira antes de golpear. */
+    return;
+  }
+  if((unsigned int)(iq_hit-p_hit[atacante])<(atacante?(a.tipo==4?25:34):15)) return;
+  p_hit[atacante]=iq_hit;
+  golpea(atacante,1,0);
+
+  dano=atacante?(a.tipo==4?7:4):sinf_0_powr/9;
+  if(dano<1) dano=1;
+  if(!atacante&&key_table[INDEX_TAB]) dano=v.energia;
+  if(v.energia>dano) {
+    v.energia-=dano;
+    herido[victima]=1;
+    p_herida[victima]=iq_hit;
+    if(v.cuarto==cuarto_activo) {
+      current=victima;
+      repinta_actor();
+      current=anterior;
+    }
+  }
+  else if(victima) {
+    v.energia=0;
+    v.existe=2;
+    sinf[0].chase=0;
+
+  }
+  else {
+
+    a.chase=0;
+    if(sinf_0_vidas>0) sinf_0_vidas--;
+    if(!sinf_0_vidas) { v.energia=0; opciones_muerto(); }
+    else v.energia=113;
+  }
+}
+/* Cobarde, cazador, guardian y errante. */
+void seguir_heroe(char curr) {
+  tipos &e=sinf[curr];
+  int x=e.xx,y=e.yy,xx=sinf[0].xx,yy=sinf[0].yy;
+  int lejos=distancia(x,y,xx,yy), mejor, n;
+  char dir=0,k,reciente;
+  if(e.existe!=1||e.proceso) return;
+  if((unsigned int)(iq_hit-p_piensa[curr])<8) return;
+  p_piensa[curr]=iq_hit;
+  Destino(curr,0);
+  if(e.cuarto!=cuarto_activo) {
+    if(e.chase&&e.cuarto==sinf_0_oldcuarto) {
+      dir=BuscaRuta(curr,sinf_0_oldcuarto_xx,sinf_0_oldcuarto_yy,0,0);
+      if(dir) Destino(curr,dir);
+    }
+    else e.chase=0;
+    return;
+  }
+  reciente=herido[curr]&&(unsigned int)(iq_hit-p_herida[curr])<240;
+  if(!reciente) herido[curr]=0;
+  if((e.tipo==3&&(lejos<=3||reciente))||(e.tipo==2&&reciente&&e.energia<25)) {
+    e.chase=0;
+    mejor=Heuristica(x,y,xx,yy,0);
+    for(k=1;k<=8;k++) {
+      if(!PasoLibre(e.cuarto,x,y,k,curr)) continue;
+      n=Heuristica(x+dir_x[k],y+dir_y[k],xx,yy,0);
+      if(n>mejor) { mejor=n; dir=k; }
+    }
+  }
+  else if((e.tipo==2&&lejos<=6)||(e.tipo==4&&(lejos<=3||reciente))||
+          (e.tipo==5&&reciente)) {
+    e.chase=1;
+    if(lejos==1) Combate(curr,0);
+    else dir=BuscaRuta(curr,xx,yy,1,0);
+  }
+  else {
+    e.chase=0;
+    if(rand()%12==0) dir=1+rand()%8;
+  }
+  if(dir&&PasoLibre(e.cuarto,x,y,dir,curr)) Destino(curr,dir);
+}
+const char cuadro_actor[9]={0,1,4,2,3,0,3,2,4};
+char *ImagenActor(char actor, char dir) {
+  char *hoja=sprite3;
+  if(actor==1) hoja=sprite1;
+  else if(actor==2||actor==4) hoja=sprite2;
+  return hoja+((cuadro_actor[dir]+1)<<10);
 }
 /* Para renovar los sprites cada vez que iq sea igual a cero              */
 void renova_sprites(void) {
 char far *ptr;
 int x,y;
-char split, ssprite;
+char split;
 if((sinf[current].existe)&&(cuarto==cuarto_activo)) {
   if((sinf[current].proceso==16)||!(sinf[current].proceso&1)) {
-   if(sinf[current].donde==1){split=0; ssprite=1;}
-    else if(sinf[current].donde==2){split=0; ssprite=4;}
-     else if(sinf[current].donde==3){split=0; ssprite=2;}
-      else if(sinf[current].donde==4){split=0; ssprite=3;}
-       else if(sinf[current].donde==5){split=0; ssprite=0;}
-	else if(sinf[current].donde==6){split=1; ssprite=3;}
-	 else if(sinf[current].donde==7){split=1; ssprite=2;}
-	  else if(sinf[current].donde==8){split=1; ssprite=4;}
-
-   if(sinf[current].tipo==1) ptr = sprite1+1024;
-    else if(sinf[current].tipo==2) ptr = sprite2+1024;
-     else if(sinf[current].tipo==3) ptr = sprite3+1024;
-      else if(sinf[current].tipo==4) ptr = sprite4+1024;
-       else if(sinf[current].tipo==5) ptr = sprite5+1024;
-   ptr+=ssprite<<10;
+   split=sinf[current].donde>=6;
+   ptr=ImagenActor(sinf[current].tipo,sinf[current].donde);
    x=sinf[current].xx<<5;
    y=sinf[current].yy<<5;
    if(sinf[current].proceso==16)
-     if(cuarto==cuarto_activo) movil(x,y,x,y,ptr+15360,ptr+15360,split,split,sinf[current].paleta);
+     if(cuarto==cuarto_activo) movil(x,y,x,y,ptr+15360,ptr+15360,split,split,sinf[current].paleta,current);
    if((!sinf[current].proceso))
-     if(cuarto==cuarto_activo) movil(x,y,x,y,ptr,ptr,split,split,sinf[current].paleta);
+     if(cuarto==cuarto_activo) movil(x,y,x,y,ptr,ptr,split,split,sinf[current].paleta,current);
   }
 }
 }
@@ -1159,33 +1220,21 @@ if((sinf[current].existe)&&(cuarto==cuarto_activo)) {
 void golpea(char current, char tipo, char reset) {
 static char oldproceso[MAX_GUYS];
 char far *ptr;
-char ssprite, split, p;
+char split, p;
 int x,y;
 if(!reset) {
   if(sinf[current].proceso!=16) oldproceso[current]=sinf[current].proceso;
   if(sinf[current].proceso==0||sinf[current].proceso==16) {
      y=sinf[current].yy<<5;
      x=sinf[current].xx<<5;
-     if(sinf[current].tipo==1)          ptr = sprite1+1024;
-      else if(sinf[current].tipo==2)    ptr = sprite2+1024;
-       else if(sinf[current].tipo==3)   ptr = sprite3+1024;
-	else if(sinf[current].tipo==4)  ptr = sprite4+1024;
-	 else if(sinf[current].tipo==5) ptr = sprite5+1024;
-     if(sinf[current].donde==1)            { split=0; ssprite=1;}
-      else if(sinf[current].donde==2)      { split=0; ssprite=4;}
-       else if(sinf[current].donde==3)     { split=0; ssprite=2;}
-	else if(sinf[current].donde==4)    { split=0; ssprite=3;}
-	 else if(sinf[current].donde==5)   { split=0; ssprite=0;}
-	  else if(sinf[current].donde==6)  { split=1; ssprite=3;}
-	   else if(sinf[current].donde==7) { split=1; ssprite=2;}
-	    else if(sinf[current].donde==8){ split=1; ssprite=4;}
-     ptr+=ssprite<<10;
+     split=sinf[current].donde>=6;
+     ptr=ImagenActor(sinf[current].tipo,sinf[current].donde);
      if(tipo) {
-       if(cuarto==cuarto_activo) movil(x,y,x,y,ptr+15360,ptr,split,split,sinf[current].paleta);
+       if(cuarto==cuarto_activo) movil(x,y,x,y,ptr+15360,ptr,split,split,sinf[current].paleta,current);
        sinf[current].proceso=16;
      }
      else {
-       if(cuarto==cuarto_activo) movil(x,y,x,y,ptr,ptr+15360,split,split,sinf[current].paleta);
+       if(cuarto==cuarto_activo) movil(x,y,x,y,ptr,ptr+15360,split,split,sinf[current].paleta,current);
        sinf[current].proceso=oldproceso[current];
      }
   }
@@ -1196,102 +1245,99 @@ else for(p=0;p<MAX_GUYS;p++) oldproceso[p]=0;
 		   8 1 2
 		   7 S 3   S=Sprite
 		   6 5 4                                                  */
+struct avance {
+  int x,y,cont;
+} paso[MAX_GUYS];
+void repinta_actor(void) {
+  tipos &e=sinf[current];
+  char dir=e.donde, split=dir>=6;
+  char *ptr=ImagenActor(e.tipo,dir);
+  int x=e.xx<<5,y=e.yy<<5;
+  if(e.proceso&1) {
+    int cont=(paso[current].cont-1)&15;
+    x=paso[current].x; y=paso[current].y;
+    if(cont<4) ptr+=5120;
+    else if(cont>=8&&cont<12) ptr+=10240;
+  }
+  else if(e.proceso==16) ptr+=15360;
+  movil(x,y,x,y,ptr,ptr,split,split,e.paleta,current);
+}
 void mov_sprites(char reset) {
  char far *ptr;
- static struct {
- int x, y,cont, qspeed;
- } s[MAX_GUYS];
-  int x, y, xpic, ypic, yk, xk;
-  char split, ssprite, skip=0;
+  int x, y, yk, xk;
+  char split,dir;
+  unsigned char objeto;
  if(!reset) {
   if(sinf[current].existe) {
    if(((sinf[current].proceso&4)||(sinf[current].proceso&1))&&(!(sinf[current].proceso&2))) {
-     sinf[current].proceso|=1;
-     if(s[current].cont==0) {
-       s[current].y=sinf[current].yy<<5;
-       s[current].x=sinf[current].xx<<5;
+     dir=sinf[current].donde;
+     if(paso[current].cont==0) {
+       x=sinf[current].xx+dir_x[dir];
+       y=sinf[current].yy+dir_y[dir];
+       if(!PasoLibre(cuarto,sinf[current].xx,sinf[current].yy,dir,current)) {
+         sinf[current].proceso&=250;
+         if(!current) ruta_largo=0;
+         return;
+       }
+       if(!Objeto(cuarto,x,y)) Objeto(cuarto,x,y)=current+99;
+       paso[current].y=sinf[current].yy<<5;
+       paso[current].x=sinf[current].xx<<5;
      }
-     if(sinf[current].tipo==1)          ptr = sprite1+1024;
-      else if(sinf[current].tipo==2)    ptr = sprite2+1024;
-       else if(sinf[current].tipo==3)   ptr = sprite3+1024;
-	else if(sinf[current].tipo==4)  ptr = sprite4+1024;
-	 else if(sinf[current].tipo==5) ptr = sprite5+1024;
-
-     if(sinf[current].donde==1)            { split=0; ssprite=1;         }
-      else if(sinf[current].donde==2)      { split=0; ssprite=4; skip=1; }
-       else if(sinf[current].donde==3)     { split=0; ssprite=2;         }
-	else if(sinf[current].donde==4)    { split=0; ssprite=3; skip=1; }
-	 else if(sinf[current].donde==5)   { split=0; ssprite=0;     	 }
-	  else if(sinf[current].donde==6)  { split=1; ssprite=3; skip=1; }
-	   else if(sinf[current].donde==7) { split=1; ssprite=2;         }
-	    else if(sinf[current].donde==8){ split=1; ssprite=4; skip=1; }
-	    /* skip sirve para hacer el movimiento hacia las esquinas un
-	       poco mas lento y no se vea como que va mas rapido         */
-     ptr+=ssprite<<10;
-     if(s[current].cont>=32) {
-       s[current].cont=0;
+     sinf[current].proceso|=1;
+     split=dir>=6;
+     ptr=ImagenActor(sinf[current].tipo,dir);
+     if(paso[current].cont>=32) {
+       paso[current].cont=0;
        sinf[current].proceso&=250;
-       sinf[current].xx=s[current].x>>5;
-       sinf[current].yy=s[current].y>>5;
+       x=sinf[current].xx;
+       y=sinf[current].yy;
+       if(Objeto(cuarto,x,y)==current+99) Objeto(cuarto,x,y)=0;
+       x=sinf[current].xx=sinf[current].xx_old=paso[current].x>>5;
+       y=sinf[current].yy=sinf[current].yy_old=paso[current].y>>5;
+       if(!current&&ruta_pos) ruta_pos--;
+       objeto=Objeto(cuarto,x,y);
+       Objeto(cuarto,x,y)=current+99;
+       if(!current&&objeto>=80&&objeto<=83) {
+         gemas[objeto-80]=1;
+         fondo_encima[Celda(x,y)]=0;
+         fondo_indice[((y&1)<<2)+(x&3)]=-1;
+         PutSprite(75,x,y,1,32);
+         renova_sprites();
+
+       }
      }
      else {
-       if(s[current].qspeed >= 1) s[current].qspeed=0;
-       else s[current].qspeed++;
-       if(!skip||s[current].qspeed==0) {
-	 yk=s[current].y;
-	 xk=s[current].x;
-	 if(sinf[current].donde==1)            { s[current].y--;                 }
-	  else if(sinf[current].donde==2)      { s[current].y--; s[current].x++; }
-	   else if(sinf[current].donde==3)     { s[current].x++;                 }
-	    else if(sinf[current].donde==4)    { s[current].y++; s[current].x++; }
-	     else if(sinf[current].donde==5)   { s[current].y++;                 }
-	      else if(sinf[current].donde==6)  { s[current].y++; s[current].x--; }
-	       else if(sinf[current].donde==7) { s[current].x--;                 }
-		else if(sinf[current].donde==8){ s[current].y--; s[current].x--; }
-	 y=s[current].y;
-	 x=s[current].x;
-	 if(sinf[current].donde==1)            { xpic=x+16; ypic=y;    }
-	  else if(sinf[current].donde==2)      { xpic=x+31; ypic=y;    }
-	   else if(sinf[current].donde==3)     { xpic=x+31; ypic=y+16; }
-	    else if(sinf[current].donde==4)    { xpic=x+31; ypic=y+31; }
-	     else if(sinf[current].donde==5)   { xpic=x+16; ypic=y+31; }
-	      else if(sinf[current].donde==6)  { xpic=x;    ypic=y+31; }
-	       else if(sinf[current].donde==7) { xpic=x;    ypic=y+16; }
-		else if(sinf[current].donde==8){ xpic=x;    ypic=y;    }
-	 if(EnCuarto(xpic>>5,ypic>>5)&&!mapa[((cuarto<<9)+(cuarto<<6))+6+((((((ypic>>5)<<4)+((ypic>>5)<<1)+(ypic>>5))+((xpic>>5)-1))<<1)+1)]) {
-	     mapa[((cuarto<<9)+(cuarto<<6))+6+((((((ypic>>5)<<4)+((ypic>>5)<<1)+(ypic>>5))+((xpic>>5)-1))<<1)+1)]=current+99;
-	 }
-	   sinf[current].xx=xpic>>5;
-	   sinf[current].yy=ypic>>5;
+       yk=paso[current].y;
+       xk=paso[current].x;
+       y=paso[current].y+=dir_y[dir];
+       x=paso[current].x+=dir_x[dir];
 	   if(cuarto==cuarto_activo) {
-	    if(s[current].cont==0) movil(xk,yk,x,y,ptr+5120,ptr,split, split,sinf[current].paleta);
-	     else if(s[current].cont<4) movil(xk,yk,x,y,ptr+5120,ptr+5120,split, split,sinf[current].paleta);
-	      else if(s[current].cont==4) movil(xk,yk,x,y,ptr,ptr+5120,split, split,sinf[current].paleta);
-	       else if(s[current].cont<8) movil(xk,yk,x,y,ptr,ptr,split, split,sinf[current].paleta);
-	        else if(s[current].cont==8) movil(xk,yk,x,y,ptr+10240,ptr,split, split,sinf[current].paleta);
-		 else if(s[current].cont<12) movil(xk,yk,x,y,ptr+10240,ptr+10240,split, split,sinf[current].paleta);
-		  else if(s[current].cont==12) movil(xk,yk,x,y,ptr,ptr+10240,split, split,sinf[current].paleta);
-		   else if(s[current].cont<16) movil(xk,yk,x,y,ptr,ptr,split, split,sinf[current].paleta);
-		    else if(s[current].cont==16) movil(xk,yk,x,y,ptr+5120,ptr,split, split,sinf[current].paleta);
-		     else if(s[current].cont<20) movil(xk,yk,x,y,ptr+5120,ptr+5120,split, split,sinf[current].paleta);
-		      else if(s[current].cont==20) movil(xk,yk,x,y,ptr,ptr+5120,split, split,sinf[current].paleta);
-		       else if(s[current].cont<24) movil(xk,yk,x,y,ptr,ptr,split, split,sinf[current].paleta);
-		        else if(s[current].cont==24) movil(xk,yk,x,y,ptr+10240,ptr,split, split,sinf[current].paleta);
-			 else if(s[current].cont<28) movil(xk,yk,x,y,ptr+10240,ptr+10240,split, split,sinf[current].paleta);
-			  else if(s[current].cont==28) movil(xk,yk,x,y,ptr,ptr+10240,split, split,sinf[current].paleta);
-			   else movil(xk,yk,x,y,ptr,ptr,split, split,sinf[current].paleta);
+	    if(paso[current].cont==0) movil(xk,yk,x,y,ptr+5120,ptr,split, split,sinf[current].paleta,current);
+	     else if(paso[current].cont<4) movil(xk,yk,x,y,ptr+5120,ptr+5120,split, split,sinf[current].paleta,current);
+	      else if(paso[current].cont==4) movil(xk,yk,x,y,ptr,ptr+5120,split, split,sinf[current].paleta,current);
+	       else if(paso[current].cont<8) movil(xk,yk,x,y,ptr,ptr,split, split,sinf[current].paleta,current);
+	        else if(paso[current].cont==8) movil(xk,yk,x,y,ptr+10240,ptr,split, split,sinf[current].paleta,current);
+		 else if(paso[current].cont<12) movil(xk,yk,x,y,ptr+10240,ptr+10240,split, split,sinf[current].paleta,current);
+		  else if(paso[current].cont==12) movil(xk,yk,x,y,ptr,ptr+10240,split, split,sinf[current].paleta,current);
+		   else if(paso[current].cont<16) movil(xk,yk,x,y,ptr,ptr,split, split,sinf[current].paleta,current);
+		    else if(paso[current].cont==16) movil(xk,yk,x,y,ptr+5120,ptr,split, split,sinf[current].paleta,current);
+		     else if(paso[current].cont<20) movil(xk,yk,x,y,ptr+5120,ptr+5120,split, split,sinf[current].paleta,current);
+		      else if(paso[current].cont==20) movil(xk,yk,x,y,ptr,ptr+5120,split, split,sinf[current].paleta,current);
+		       else if(paso[current].cont<24) movil(xk,yk,x,y,ptr,ptr,split, split,sinf[current].paleta,current);
+		        else if(paso[current].cont==24) movil(xk,yk,x,y,ptr+10240,ptr,split, split,sinf[current].paleta,current);
+			 else if(paso[current].cont<28) movil(xk,yk,x,y,ptr+10240,ptr+10240,split, split,sinf[current].paleta,current);
+			  else if(paso[current].cont==28) movil(xk,yk,x,y,ptr,ptr+10240,split, split,sinf[current].paleta,current);
+			   else movil(xk,yk,x,y,ptr,ptr,split, split,sinf[current].paleta,current);
       	   } /* Termina if(cuarto==cuarto_activo) */
-	 s[current].cont++;
-       } /* Termina if(qspeed==0) */
+	 paso[current].cont++;
      } /* Termina if(cont<32) */
    } /* Termina if(proceso...) */
   } /* Termina if(existe) */
  } /* Termina el if(!reset) */
  else for(x=0;x<MAX_GUYS;x++) {
-	s[x].x=0;
-	s[x].y=0;
-	s[x].cont=0;
-	s[x].qspeed=0;
+	paso[x].x=0;
+	paso[x].y=0;
+	paso[x].cont=0;
  }
 } /* Termina funcion mov_sprites() */
 /* Para girar un sprite en una misma celda; 'char vision' esta definido por:
@@ -1300,7 +1346,6 @@ void mov_sprites(char reset) {
 		   6 5 4                                                   */
 void gira_sprites(char reset) {
 static char oldproceso[MAX_GUYS];
-static char qspeed[MAX_GUYS];
 char far *ptr;
 char far *kptr;
 int x,y;
@@ -1309,9 +1354,6 @@ char ksplit, kssprite;
 char dir=0;
 char difa, difb, p=0, q=0;
  if(!reset) {
-   if(qspeed[current] >= 1) qspeed[current]=0;
-   else qspeed[current]++;
-   if(qspeed[current]==0) {
      if(sinf[current].proceso!=2) oldproceso[current]=sinf[current].proceso;
      if(sinf[current].donde != sinf[current].vision) {
        sinf[current].proceso=2;
@@ -1357,40 +1399,28 @@ char difa, difb, p=0, q=0;
 	  else if(ssprite==2) sinf[current].donde = 7;
 	   else if(ssprite==4) sinf[current].donde = 8;
        }
-       if(sinf[current].tipo==1) ptr = kptr = sprite1+1024;
-	else if(sinf[current].tipo==2) ptr = kptr = sprite2+1024;
-	 else if(sinf[current].tipo==3) ptr = kptr = sprite3+1024;
-	  else if(sinf[current].tipo==4) ptr = kptr = sprite4+1024;
- 	  else if(sinf[current].tipo==5) ptr = kptr = sprite5+1024;
-       ptr+=ssprite<<10;
-       kptr+=kssprite<<10;
+       ptr=ImagenActor(sinf[current].tipo,sinf[current].donde);
+       kptr=ptr+((kssprite-ssprite)*1024);
        x=sinf[current].xx<<5;
        y=sinf[current].yy<<5;
-       if(cuarto==cuarto_activo) movil(x,y,x,y,ptr,kptr,split,ksplit,sinf[current].paleta);
+       if(cuarto==cuarto_activo) movil(x,y,x,y,ptr,kptr,split,ksplit,sinf[current].paleta,current);
      } /* Termina if(donde != vision) */
      if((sinf[current].donde==sinf[current].vision)&&sinf[current].proceso==2)
        sinf[current].proceso=oldproceso[current];
-   } /* Termina if(!qspeed) */
  } /* Termina if(!reset) */
- else for(p=0;p<MAX_GUYS;p++) {
-	oldproceso[p]=0;
-	qspeed[p]=0;
-      }
+ else for(p=0;p<MAX_GUYS;p++) oldproceso[p]=0;
 } /* Termina funcion gira_sprites() */
 void ataca(void) {
-  int i,dir=sinf[0].donde,x,y;
-  unsigned char objeto;
+  int i,dir;
   raw_key=0;
   if(sinf[0].proceso&1) return;
+  cancela_ruta();
+  dir=sinf[0].donde;
   for(i=0;i<8;i++) {
-    x=sinf[0].xx+dir_x[dir];
-    y=sinf[0].yy+dir_y[dir];
-    if(EnCuarto(x,y)) {
-      objeto=Objeto(cuarto_activo,x,y);
-      if(objeto>99&&objeto<99+MAX_GUYS) {
-        sinf[0].chase=objeto-99;
-        return;
-      }
+    char enemigo=Enemigo(sinf[0].xx+dir_x[dir],sinf[0].yy+dir_y[dir]);
+    if(enemigo) {
+      sinf[0].chase=enemigo;
+      return;
     }
     if(++dir>8) dir=1;
   }
@@ -1499,162 +1529,17 @@ if(!reset) {
 else oldvidas=0;
 }
 /* funcion para matar al heroe  */
-void matenlo (void) {
-if(sinf[current].chase&&sinf[current].cuarto!=cuarto_activo)
-  sinf[current].chase=0;
-
-if(current&&sinf[current].chase&&sinf[current].existe!=2&&sinf[current].existe) {
- if(((sinf[current].xx+1==sinf[current].xx_dest) ||(sinf[current].xx-1==sinf[current].xx_dest)||(sinf[current].xx==sinf[current].xx_dest)) &&
-    ((sinf[current].yy+1==sinf[current].yy_dest) ||(sinf[current].yy-1==sinf[current].yy_dest)||(sinf[current].yy==sinf[current].yy_dest))) {
-    if(!(sinf[current].proceso&1)) {
-      cambia_vision(current);
-      sinf[current].proceso&=251;
-    }
-    if(sinf[current].vision==sinf[current].donde) {
-      if(rand()%3==0) {
-        p_hit[current]=iq_hit;
-        golpea(current,1,0);
-      }
-      else golpea(current,0,0);
-      if(rand()%40==0) {
-	if(sinf[0].energia--<=1) {
-	  sinf[0].energia=113;
-	  sinf[current].chase=0;
-	  if(sinf_0_vidas--<=1){
-	    opciones_muerto();
-	  }
-	}
-      }
-    }
- }
-}
-}
-void Pauli(void) {
-int xxx,yyy,xx,yy;
- if(!(sinf[current].proceso&1)) {
-   yyy=sinf[current].yy;
-   xxx=sinf[current].xx;
-   /* Esta parte se hace debido a que podria ser que dos sprites ocuparan el
-      mismo espacio; y esto viola el principio de exclusion de Pauli:       */
-   if(mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yyy<<4)+(yyy<<1)+yyy)+(xxx-1))<<1)+1)]!=current+99) {
-     sinf[current].proceso=4;
-     yy=yyy-1;
-     xx=xxx-1;
-     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) goto next;
-     yy=yyy-1;
-     xx=xxx;
-     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) goto next;
-     yy=yyy-1;
-     xx=xxx+1;
-     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) goto next;
-     yy=yyy;
-     xx=xxx-1;
-     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) goto next;
-     yy=yyy;
-     xx=xxx+1;
-     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) goto next;
-     yy=yyy+1;
-     xx=xxx-1;
-     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) goto next;
-     yy=yyy+1;
-     xx=xxx;
-     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) goto next;
-     yy=yyy+1;
-     xx=xxx+1;
-     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) goto next;
-     xx=xxx+((rand()%3)-1);
-     yy=yyy+((rand()%3)-1);
-next:
-     if(sinf[current].xx!=sinf[current].xx_old) xx=sinf[current].xx_old;
-     if(sinf[current].yy!=sinf[current].yy_old) yy=sinf[current].yy_old;
-     if(EnCuarto(xx,yy)&&!Objeto(cuarto,xx,yy)) {
-       if(mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yyy<<4)+(yyy<<1)+yyy)+(xxx-1))<<1)+1)]<99) {
-         sinf[current].xx_dest=xx;
-         sinf[current].yy_dest=yy;
-       }
-       else {
-         sinf[(unsigned char)Objeto(cuarto,xxx,yyy)-99].xx_dest=xx;
-         sinf[(unsigned char)Objeto(cuarto,xxx,yyy)-99].yy_dest=yy;
-       }
-     }
-   } /* Termina if(current+99!=current+99) */
- }
-}
- /* Funcion que hace los cambios necesarios en el sprite actual */
 void ajusta_sprites(void) {
-char pared=0;
-char vis, gema;
-int xx,yy,xxx,yyy;
- if(!(sinf[current].proceso&1)) {
-   cambia_vision(current);
- }
- if(sinf[current].proceso!=2) sinf[current].proceso|=4;
-   /* Si hay paredes, detente  */
-   if(sinf[current].vision==1)            { yy=sinf[current].yy-1; xx=sinf[current].xx;}
-    else if(sinf[current].vision==2)      { yy=sinf[current].yy-1; xx=sinf[current].xx+1;}
-     else if(sinf[current].vision==3)     { yy=sinf[current].yy;   xx=sinf[current].xx+1;}
-      else if(sinf[current].vision==4)    { yy=sinf[current].yy+1; xx=sinf[current].xx+1;}
-       else if(sinf[current].vision==5)   { yy=sinf[current].yy+1; xx=sinf[current].xx;}
-	else if(sinf[current].vision==6)  { yy=sinf[current].yy+1; xx=sinf[current].xx-1;}
-	 else if(sinf[current].vision==7) { yy=sinf[current].yy;   xx=sinf[current].xx-1;}
-	  else if(sinf[current].vision==8){ yy=sinf[current].yy-1; xx=sinf[current].xx-1;}
-   if(!EnCuarto(xx,yy)) { sinf[current].proceso&=251; return; }
-   gema=mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)];
-   if((gema>=80&&gema<=83) && current==0) {
-     Objeto(cuarto,xx,yy)=0;
-     fondo_encima[Celda(xx,yy)]=0;
-     fondo_indice[((yy&1)<<2)+(xx&3)]=-1;
-     PutSprite(75,xx,yy,1,32);
-     /* Escribe la gema en la variable */
-     gemas[gema-80]=1;
-   }
-   yyy=sinf[current].yy_old;
-   xxx=sinf[current].xx_old;
-   if((xx!=xxx)||(yy!=yyy)) {
-     if(mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yyy<<4)+(yyy<<1)+yyy)+(xxx-1))<<1)+1)]==current+99) {
-       mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yyy<<4)+(yyy<<1)+yyy)+(xxx-1))<<1)+1)]=0;
-     }
-   }
-   yyy=sinf[current].yy;
-   xxx=sinf[current].xx;
-   if(!mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yyy<<4)+(yyy<<1)+yyy)+(xxx-1))<<1)+1)]) {
-       mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yyy<<4)+(yyy<<1)+yyy)+(xxx-1))<<1)+1)]=current+99;
-   }
-
-   sinf[current].yy_old=yyy;
-   sinf[current].xx_old=xxx;
-   if(mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)])
-     if(mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)]!=current+99) pared=1;
-   if(pared) {
-     pared=0;
-     vis=0;
-     if(sinf[current].vision==2) {yy=sinf[current].yy-1;xx=sinf[current].xx;vis=1;}
-      else if(sinf[current].vision==4) {yy=sinf[current].yy+1;xx=sinf[current].xx;vis=5;}
-       else if(sinf[current].vision==6) {yy=sinf[current].yy+1;xx=sinf[current].xx;vis=5;}
-	else if(sinf[current].vision==8) {yy=sinf[current].yy-1;xx=sinf[current].xx;vis=1;}
-     if(mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)])
-       if(mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)]!=current+99) pared=1;
-     if(pared) {
-       pared=0;
-       vis=0;
-       if(sinf[current].vision==2) {yy=sinf[current].yy;xx=sinf[current].xx+1;vis=3;}
-	else if(sinf[current].vision==4) {yy=sinf[current].yy;xx=sinf[current].xx+1;vis=3;}
-	 else if(sinf[current].vision==6) {yy=sinf[current].yy;xx=sinf[current].xx-1;vis=7;}
-	  else if(sinf[current].vision==8) {yy=sinf[current].yy;xx=sinf[current].xx-1;vis=7;}
-       if(mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)])
-	 if(mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1)]!=current+99) pared=1;
-      }
-      if(!pared) {
-        if(!(sinf[current].proceso&1)) sinf[current].vision=vis;
-        else pared=1;
-      }
-   } /* termina if(pared) */
-   if((sinf[current].xx_dest==sinf[current].xx)&&
-   (sinf[current].yy_dest==sinf[current].yy)) pared=1;
-   if(pared)
-     sinf[current].proceso&=251;
-   matenlo();
-} /* Termina funcion ajusta_sprites() */
+  tipos &e=sinf[current];
+  if(e.proceso||e.existe!=1) return;
+  if(e.xx_dest==e.xx&&e.yy_dest==e.yy) return;
+  cambia_vision(current);
+  if(PasoLibre(cuarto,e.xx,e.yy,e.vision,current)) e.proceso=4;
+  else {
+    Destino(current,0);
+    if(!current) ruta_largo=0;
+  }
+}
 
 /* Funcion que carga un mapa de bits a pantalla virtual  */
 void load_BMP(char *nombre, char paleta, p_rec v_paleta) {
@@ -1670,48 +1555,41 @@ void load_BMP(char *nombre, char paleta, p_rec v_paleta) {
   if(paleta&&fread(v_paleta,1,768,archivo)!=768) Termina(4);
   fclose(archivo);
 }
-/* Funcion que checa si se cambio el cuarto de un personaje */
-void cambio_de_cuarto(void) {
-int oldx,oldy;
-oldx=sinf[current].xx;
-oldy=sinf[current].yy;
-if(sinf[current].existe!=2) {
-  if(cuarto!=cuarto_activo&&cuarto==sinf_0_oldcuarto) {
-    if(sinf[current].xx<=1&&sinf[current].xx_dest<=1) {
-       sinf[current].cuarto=mapa[((cuarto<<9)+(cuarto<<6))+INDEX_LEFT+1];
-       sinf[current].xx=19;sinf[current].xx_dest=19; sinf[current].xx_old=19;
-     }
-     else if(sinf[current].xx>=19&&sinf[current].xx_dest>=19) {
-	    sinf[current].cuarto=mapa[((cuarto<<9)+(cuarto<<6))+INDEX_RIGHT+1];
-	    sinf[current].xx=1; sinf[current].xx_dest=1; sinf[current].xx_old=1;
-	  }
-	  else if(sinf[current].yy<=0&&sinf[current].yy_dest<=0) {
-		 sinf[current].cuarto=mapa[((cuarto<<9)+(cuarto<<6))+INDEX_UP+1];
-		 sinf[current].yy=14;sinf[current].yy_dest=14; sinf[current].yy_old=14;
-	       }
-	       else if(sinf[current].yy>=14&&sinf[current].yy_dest>=14) {
-		      sinf[current].cuarto=mapa[((cuarto<<9)+(cuarto<<6))+INDEX_DOWN+1];
-		      sinf[current].yy=0; sinf[current].yy_dest=0; sinf[current].yy_old=0;
-		    }
-    if(cuarto!=sinf[current].cuarto) {
-      if(mapa[((sinf[current].cuarto<<9)+(sinf[current].cuarto<<6))+6+(((((sinf[current].yy<<4)+(sinf[current].yy<<1)+sinf[current].yy)+(sinf[current].xx-1))<<1)+1)]) {
-        sinf[current].cuarto=cuarto;
-        sinf[current].xx=oldx;
-        sinf[current].yy=oldy;
-        sinf[current].xx_old=oldx;
-        sinf[current].yy_old=oldy;
-        sinf[current].xx_dest=oldx;
-        sinf[current].yy_dest=oldy;
-        sinf[current].chase=1;
-      }
-    }
-    if(cuarto!=sinf[current].cuarto) {
-      sinf[current].proceso&250;
-      clean_cuarto(cuarto);
-    }
+
+char Salida(char sala, int x, int y, char dir, char personaje) {
+  const char enlace[9]={0,1,0,3,0,2,0,4,0};
+  char destino, vuelta;
+  if(!enlace[dir]||
+     (dir==1&&y!=0)||(dir==3&&x!=19)||(dir==5&&y!=14)||(dir==7&&x!=1)) return 0;
+  destino=mapa[Cuarto(sala)+enlace[dir]];
+  if(destino>=NUM_CUARTOS||destino==sala) return 0;
+  vuelta=((dir+3)&7)+1;
+  if(mapa[Cuarto(destino)+enlace[vuelta]]!=sala) return 0;
+  if(dir==1) y=14;
+  if(dir==3) x=1;
+  if(dir==5) y=0;
+  if(dir==7) x=19;
+  if(Objeto(destino,x,y)) return 0;
+  if(Objeto(sala,sinf[personaje].xx,sinf[personaje].yy)==personaje+99)
+    Objeto(sala,sinf[personaje].xx,sinf[personaje].yy)=0;
+  Objeto(destino,x,y)=personaje+99;
+  if(!personaje) {
+    ultima_salida=dir;
+    sinf_0_oldcuarto_xx=sinf[0].xx;
+    sinf_0_oldcuarto_yy=sinf[0].yy;
+    nuevocuarto=destino;
+    stop=1;
+    cancela_ruta();
+    sinf[0].chase=0;
+
   }
+  sinf[personaje].cuarto=destino;
+  sinf[personaje].xx=sinf[personaje].xx_old=x;
+  sinf[personaje].yy=sinf[personaje].yy_old=y;
+  Destino(personaje,0);
+  return 1;
 }
-}
+
 void PutBoton(int x, int y, char tipo, char donde){
  int xx, yy, apagado=0;
  char UNMOUSE=0;
@@ -1982,7 +1860,7 @@ void opciones(void) {
  SetBotones(P_PRINCIPAL);
  MouseOff();
  EtiquetaOff();
- dibuja_cuarto();
+ if(!stop&&!TERMINADO) restaura_cuarto();
  MouseOn();
 }
 void ganaste_head(void) {
@@ -2181,21 +2059,17 @@ print("Copyright(C) 1998.",207,332 ,GRIS-2,127,1);
     SetBotones(P_PRINCIPAL);
     MouseOff();
     EtiquetaOff();
-    dibuja_cuarto();
+    if(!stop&&!TERMINADO) restaura_cuarto();
     MouseOn();
   }
   raw_key=0;
   boton_pressed=0;
 }
 void Ayuda(void) {
-
 }
 void Guardar(void) {
-int cont;
-for(cont=0;cont<NUM_CUARTOS;cont++)
-  clean_cuarto(cont);
-save_mapa("MAPA.SAV");
-if(PANTALLA!=P_PRINCIPAL) raw_key=1;
+  save_mapa("MAPA.SAV");
+  if(PANTALLA!=P_PRINCIPAL) raw_key=1;
 }
 void procesa_boton(char boton) {
 EtiquetaOff();
@@ -2226,6 +2100,7 @@ if(tecla) {
     if(tecla == 28) ataca(); /* ENTER */
     if(tecla == 57) {  /* ESPACIO */
       sinf[0].chase=0;
+      cancela_ruta();
       raw_key=0;
     }
   }
@@ -2240,7 +2115,7 @@ if(tecla) {
     if(tecla == 59) Ayuda(); /* F1 */
   }
   if(PANTALLA==P_MAIN) {
-    if(tecla == 23) Reiniciar("MAPA.DAT"); /* I */
+    if(tecla == 23 || tecla == 28) Reiniciar("MAPA.DAT"); /* I o Enter */
     if(tecla == 31) Termina(0); /* S */
   }
   if(PANTALLA==P_OPCIONES||PANTALLA==P_MAIN) {
@@ -2316,145 +2191,99 @@ else {
 }
 }
 void IO_check(void) {
-char curr;
-     /* Que hacer con el teclado: */
-     if(!(sinf[0].proceso&1)) {
-       if(key_table[INDEX_RIGHT])  sinf[0].xx_dest = sinf[0].xx+1;
-       if(key_table[INDEX_LEFT])   sinf[0].xx_dest = sinf[0].xx-1;
-       if(key_table[INDEX_UP])     sinf[0].yy_dest = sinf[0].yy-1;
-       if(key_table[INDEX_DOWN])   sinf[0].yy_dest = sinf[0].yy+1;
-       if(sinf[0].xx_old==1||sinf[0].xx_old==19||sinf[0].yy_old==0||sinf[0].yy_old==14) {
-	 if(sinf[0].xx_dest>=20)   { nueva=1; sinf[0].xx_dest=19; }
-	 if(sinf[0].xx_dest<=0)    { nueva=1; sinf[0].xx_dest=1; }
-	 if(sinf[0].yy_dest>=15)   { nueva=1; sinf[0].yy_dest=14; }
-	 if(sinf[0].yy_dest<=(-1)) { nueva=1; sinf[0].yy_dest=0; }
-       }
+  static char botones_mouse;
+  char pulsado=mb&~botones_mouse,dir=0,enemigo=0,teclado=0;
+  int x=mx_celda,y=my_celda;
+  tipos &h=sinf[0];
+  botones_mouse=mb;
+  if(x>19) x=19;
+  if(y>14) y=14;
+  if(mx==0) { x=1; dir=7; }
+  else if(mx>=639) dir=3;
+  else if(my==0) dir=1;
+  else if(my>=479) dir=5;
+  if(!dir) enemigo=Enemigo(x,y);
+  cambio=dir?2:enemigo?1:0;
+  if(mb&1) {
+    if(mx>0&&mx<32) checa_boton();
+    else if((pulsado&1)&&EnCuarto(x,y)) {
+      cancela_ruta();
+      h.chase=enemigo;
+      if(!enemigo) { ruta_x=x; ruta_y=y; salida_ruta=dir; }
+    }
+  }
+  if(pulsado&2) {
+    cancela_ruta();
+    h.chase=0;
+    if(!h.proceso&&EnCuarto(x,y)) {
+      h.xx_dest=x; h.yy_dest=y;
+      cambia_vision(0);
+      Destino(0,0);
+    }
+  }
+  if(!mb) {
+    checa_etiqueta();
+    if(boton_pressed) {
+      procesa_boton(boton_pressed);
+      boton_pressed=0;
+      DoButtons(1);
+    }
+  }
+  procesa_comando(raw_key);
+  if(stop||TERMINADO) return;
 
-     }
-     /* Que hacer con el mouse: */
-     curr=EnCuarto(mx_celda,my_celda)?Objeto(cuarto_activo,mx_celda,my_celda):0;
-     if(curr>99&&curr<99+MAX_GUYS) {                    /* Si hay un personaje en mapa[curr]: */
-       cambio=1;                      /* Cambiar el curso; y si se presiona */
-       if(mb&1) sinf[0].chase=curr-99;/* el mouse izq., ir tras el personaje*/
-     }
-     else cambio=0;                   /* sino, el cursor normal queda puesto*/
-
-     if(mx==0||mx==640) cambio=2;           /* Para que el cursor del mouse */
-     if(my==0||my==480) cambio=2;           /* cambie en los bordes         */
-     if((mb&1) && cambio!=1) {              /* Si se presiona el boton izq.:*/
-       if(mx>=32||mx==0) {
-	 sinf[0].xx_dest=mx_celda;
-	 if(mx==0) sinf[0].xx_dest=1;
-	 sinf[0].yy_dest=my_celda;
-	 sinf[0].proceso&=251;
-	 sinf[0].chase=0;
-       }
-       else {
-	 checa_boton();
-       }
-       if(mx==0) nueva=1;
-       if(mx==640) nueva=1;
-       if(my==0) nueva=1;
-       if(my==480) nueva=1;
-     }
-     if(mb&2) {
-       sinf[0].chase=0;
-       if(!sinf[0].proceso) {
-	 sinf[0].xx_dest=mx_celda;
-	 sinf[0].yy_dest=my_celda;
-	 cambia_vision(0);
-	 sinf[0].xx_dest=sinf[0].xx;
-	 sinf[0].yy_dest=sinf[0].yy;
-	 sinf[0].proceso=2;
-       }
-       else {
-	 sinf[0].xx_dest=sinf[0].xx;
-	 sinf[0].yy_dest=sinf[0].yy;
-	 sinf[0].proceso&=251;
-       }
-     }
-     if(mb||(sinf[0].proceso!=0&&sinf[0].proceso!=2)) iq_heroe=0;
-     if(iq_heroe>=800&&!sinf[0].proceso) {
-       iq_heroe=700;
-       sinf[0].vision=rand()%8+1;
-       sinf[0].proceso=2;
-     }
-     if(sinf[0].chase&&sinf[sinf[0].chase].existe!=2&&!sinf[0].proceso) {
-       if(sinf[sinf[0].chase].cuarto == cuarto_activo) {
-	 sinf[0].xx_dest=sinf[sinf[0].chase].xx;
-	 sinf[0].yy_dest=sinf[sinf[0].chase].yy;
-	 if(((sinf[0].xx+1==sinf[0].xx_dest) ||(sinf[0].xx-1==sinf[0].xx_dest)||(sinf[0].xx==sinf[0].xx_dest)) &&
-	    ((sinf[0].yy+1==sinf[0].yy_dest) ||(sinf[0].yy-1==sinf[0].yy_dest)||(sinf[0].yy==sinf[0].yy_dest))) {
-	   cambia_vision(0);
-	   if(sinf[0].vision==sinf[0].donde) {
-             if(rand()%4!=0) {
-               p_hit[0]=iq_hit;
-               golpea(0,1,0);
-             }
-             else golpea(0,0,0);
-	     if(rand()%(95-sinf_0_powr)==0) {
-               p_hit[0]=iq_hit;
-               if(key_table[INDEX_TAB])	sinf[sinf[0].chase].energia=1;
-	       if(sinf[sinf[0].chase].energia--<=1) {
-		sinf[sinf[0].chase].existe=2;
-		sinf[0].chase=0;
-		sinf[sinf[0].chase].chase=0;
-	       }
-	     }
-	   }
-	 }
-       }
-       else sinf[0].chase=0;
-     }
-     if(!mb) {
-       checa_etiqueta();
-       if(boton_pressed) {
-	 procesa_boton(boton_pressed);
-	 boton_pressed=0;
-	 DoButtons(1);
-       }
-     }
-     procesa_comando(raw_key);
-}
-void cuarto_heroe(void) {
-     if(sinf[0].xx_old<=1&&sinf[0].xx_dest<=1&&nueva) {
-       sinf_0_oldcuarto_xx=1;
-       sinf_0_oldcuarto_yy=sinf[0].yy;
-       nuevocuarto=mapa[((cuarto_activo<<9)+(cuarto_activo<<6))+INDEX_LEFT+1];
-       stop=1;sinf[0].xx=19;sinf[0].xx_dest=19; sinf[0].xx_old=19;
-     }
-     else if(sinf[0].xx_old>=19&&sinf[0].xx_dest>=19&&nueva) {
-	    sinf_0_oldcuarto_xx=19;
-	    sinf_0_oldcuarto_yy=sinf[0].yy;
-	    nuevocuarto=mapa[((cuarto_activo<<9)+(cuarto_activo<<6))+INDEX_RIGHT+1];
-	    stop=1;sinf[0].xx=1; sinf[0].xx_dest=1; sinf[0].xx_old=1;
-	  }
-	  else if(sinf[0].yy_old<=0&&sinf[0].yy_dest<=0&&nueva) {
-		 sinf_0_oldcuarto_xx=sinf[0].xx;
-		 sinf_0_oldcuarto_yy=0;
-		 nuevocuarto=mapa[((cuarto_activo<<9)+(cuarto_activo<<6))+INDEX_UP+1];
-		 stop=1;sinf[0].yy=14;sinf[0].yy_dest=14; sinf[0].yy_old=14;
-	       }
-	       else if(sinf[0].yy_old>=14&&sinf[0].yy_dest>=14&&nueva) {
-		      sinf_0_oldcuarto_xx=sinf[0].xx;
-		      sinf_0_oldcuarto_yy=14;
-		      nuevocuarto=mapa[((cuarto_activo<<9)+(cuarto_activo<<6))+INDEX_DOWN+1];
-		      stop=1;sinf[0].yy=0; sinf[0].yy_dest=0; sinf[0].yy_old=0;
-		    }
-    if(nuevocuarto!=cuarto_activo) {
-      if(mapa[((nuevocuarto<<9)+(nuevocuarto<<6))+6+(((((sinf[0].yy<<4)+(sinf[0].yy<<1)+sinf[0].yy)+(sinf[0].xx-1))<<1)+1)]) {
-        nuevocuarto=cuarto_activo;
-        sinf[0].xx=sinf_0_oldcuarto_xx;
-        sinf[0].yy=sinf_0_oldcuarto_yy;
-        sinf[0].xx_old=sinf_0_oldcuarto_xx;
-        sinf[0].yy_old=sinf_0_oldcuarto_yy;
-        sinf[0].xx_dest=sinf_0_oldcuarto_xx;
-        sinf[0].yy_dest=sinf_0_oldcuarto_yy;
-        sinf[0].proceso=0;
-        nueva=0;
-        stop=0;
+  x=key_table[INDEX_RIGHT]-key_table[INDEX_LEFT];
+  y=key_table[INDEX_DOWN]-key_table[INDEX_UP];
+  if(x||y) {
+    cancela_ruta();
+    h.chase=0;
+    for(teclado=1;teclado<8;teclado++)
+      if(dir_x[teclado]==x&&dir_y[teclado]==y) break;
+  }
+  if(mb||h.proceso) iq_heroe=0;
+  if(!h.proceso) {
+    Destino(0,0);
+    if(teclado) {
+      Destino(0,teclado);
+      if(!EnCuarto(h.xx_dest,h.yy_dest)) {
+        if(h.xx_dest>19) nueva=3;
+        else if(h.xx_dest<1) nueva=7;
+        else if(h.yy_dest<0) nueva=1;
+        else nueva=5;
+        Destino(0,0);
       }
     }
+    else if(h.chase) {
+      tipos &e=sinf[h.chase];
+      if(e.existe!=1||e.cuarto!=cuarto_activo) h.chase=0;
+      else if(distancia(h.xx,h.yy,e.xx,e.yy)==1) Combate(0,h.chase);
+      else Destino(0,BuscaRuta(0,e.xx,e.yy,1,0));
+    }
+    else if(ruta_x) {
+      if(h.xx==ruta_x&&h.yy==ruta_y) {
+        dir=salida_ruta;
+        cancela_ruta();
+        nueva=dir;
+      }
+      else {
+        if(ruta_pos&& !PasoLibre(cuarto_activo,h.xx,h.yy,ruta[ruta_pos-1],0))
+          ruta_largo=0;
+        if(!ruta_largo) ruta_pos=ruta_largo=BuscaRuta(0,ruta_x,ruta_y,0,ruta);
+        if(ruta_pos) Destino(0,ruta[ruta_pos-1]);
+        else cancela_ruta();
+      }
+    }
+    else if(iq_heroe>=800) {
+      iq_heroe=700;
+      h.vision=rand()%8+1;
+    }
+  }
+}
+void cuarto_heroe(void) {
+  if(nueva) {
+    Salida(cuarto_activo,sinf[0].xx,sinf[0].yy,nueva,0);
+    nueva=0;
+  }
 }
 void main(void) {
 /* Aqui inicia el juego:                                                   */
@@ -2466,6 +2295,7 @@ void main(void) {
  Old_Isr_09h = getvect(KEYBOARD_INT); /* Nos apoderamos de la interrupcion */
  setvect(KEYBOARD_INT, New_Key_Int);  /* 09h que corresponde al teclado.   */
  Speed_PC(SPEED);
+
  InitBanks();
  InitButtons();
  FadeOut(9);
@@ -2483,47 +2313,26 @@ raw_key=0;            /* Espera una */
 while((!raw_key)&&(!mb)) {
   MouseStat();
   CapturaPantalla();
+
 }
 SetMouse(320, 240);
 while(!NULL) {
   FadeOut(0);
   PANTALLA=P_MAIN;
   main_opciones();
-#if INICIA_JUEGO
-int r;
-sinf[0].xx_old=HEROE_X_INICIAL;
-sinf[0].yy_old=HEROE_Y_INICIAL;
-sinf[0].xx=HEROE_X_INICIAL;
-sinf[0].yy=HEROE_Y_INICIAL;
-sinf[0].xx_dest=HEROE_X_INICIAL;
-sinf[0].yy_dest=HEROE_Y_INICIAL;
-sinf[0].donde = 1;
-sinf[0].vision = 1;
-sinf[0].tipo=1;
-sinf[0].existe=1;
-sinf[0].cuarto=CUARTO_INICIAL;
-cuarto_activo=CUARTO_INICIAL;
-sinf_0_oldcuarto=CUARTO_INICIAL;
-sinf_0_powr=90;
-sinf_0_vidas=3;
-sinf_0_oldcuarto_xx=HEROE_X_INICIAL;
-sinf_0_oldcuarto_yy=HEROE_Y_INICIAL;
-  for(r=1;r<MAX_GUYS;r++) {
-    sinf[r].tipo=(rand()%4)+2;
-    sinf[r].energia=rand()%50+50;
-    sinf[r].paleta=(rand()%6)<<2;
-  }
-#endif
   TERMINADO=0;
   while(!TERMINADO) {
+    PANTALLA=P_PRINCIPAL;
+    for(current=0;current<MAX_GUYS;current++)
+      if(sinf[current].cuarto==cuarto_activo) sinf[current].proceso=0;
     render_mapa(cuarto_activo);
     nuevocuarto=cuarto_activo;
-    dibuja_cuarto();
+    restaura_cuarto();
     SetMouse((sinf[0].xx<<5)+15, (sinf[0].yy<<5)+15);
     MouseOn();
     /* Hacer reset a las variables necesarias:                               */
     current=0;
-    nueva=0;
+    cancela_ruta();
     golpea(0,0,1);
     gira_sprites(1);
     mov_sprites(1);
@@ -2546,24 +2355,24 @@ sinf_0_oldcuarto_yy=HEROE_Y_INICIAL;
        }
        cuarto=sinf[current].cuarto;
        if(sinf[current].existe&&(cuarto==cuarto_activo||cuarto==sinf_0_oldcuarto)) {
-         IO_check();
-         if(current==0) cuarto_heroe();
+         if(current==0) {
+           IO_check();
+           cuarto_heroe();
+         }
+         else seguir_heroe(current);
+         if(stop||TERMINADO) break;
          if(sinf[current].proceso!=16) {
-           if(stop==1) break;
-           if(sinf[current].xx_dest<1)  sinf[current].xx_dest=1;
-           if(sinf[current].xx_dest>19) sinf[current].xx_dest=19;
-           if(sinf[current].yy_dest<0)  sinf[current].yy_dest=0;
-           if(sinf[current].yy_dest>14) sinf[current].yy_dest=14;
-           seguir_heroe();
-           if(!(sinf[current].proceso)||current) ajusta_sprites();
-           Pauli();
+           ajusta_sprites();
            gira_sprites(0);
            mov_sprites(0);
            kill(current);
-           gemas_completas(0);
-           if(!(sinf[current].proceso&1)) cambio_de_cuarto();
+           if(current&&sinf[current].chase&&cuarto!=cuarto_activo&&
+              !sinf[current].proceso&&sinf[current].xx==sinf_0_oldcuarto_xx&&
+              sinf[current].yy==sinf_0_oldcuarto_yy)
+             Salida(cuarto,sinf_0_oldcuarto_xx,sinf_0_oldcuarto_yy,ultima_salida,current);
+           if(!current) gemas_completas(0);
          }
-         else if((unsigned int)(iq_hit-p_hit[current])>30) golpea(current,0,0);
+         else if((unsigned int)(iq_hit-p_hit[current])>10) golpea(current,0,0);
          if(iq==0&&PANTALLA==P_PRINCIPAL) renova_sprites();
        }
      }
@@ -2592,6 +2401,7 @@ if(!error) FadeOut(0);
  setvect(TIME_KEEPER_INT, Old_Isr_1Ch);
  /* devolvemos el control al 09h original:                                 */
  setvect(KEYBOARD_INT, Old_Isr_09h);
+
  Speed_PC(0xFFFF);
  if(error) ERROR(error,0);
  exit(0);
@@ -2604,23 +2414,23 @@ char lugar;
 for(cuarto=0;cuarto<NUM_CUARTOS;cuarto++) {
   for(yy=0;yy<15;yy++)
     for(xx=0;xx<19;xx++) {
-      q2=((cuarto<<9)+(cuarto<<6))+6+((((yy<<4)+(yy<<1)+yy)+xx)<<1);
+      q2=Cuarto(cuarto)+6+((((yy<<4)+(yy<<1)+yy)+xx)<<1);
       if(mapa[q2+1]==15) {
 	lugar=0;
 	if(yy-1>=0) {
-	  q=((cuarto<<9)+(cuarto<<6))+6+((((((yy-1)<<4)+((yy-1)<<1)+(yy-1))+xx)<<1)+1);
+	  q=Cuarto(cuarto)+6+((((((yy-1)<<4)+((yy-1)<<1)+(yy-1))+xx)<<1)+1);
 	  if((!(mapa[q]&224))&&(mapa[q]&31)) lugar=lugar|8;
 	}
 	if(xx-1>=0) {
-	  q=((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1);
+	  q=Cuarto(cuarto)+6+(((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1)+1);
 	  if((!(mapa[q]&224))&&(mapa[q]&31)) lugar=lugar|4;
 	}
 	if(yy+1<15) {
-	  q=((cuarto<<9)+(cuarto<<6))+6+((((((yy+1)<<4)+((yy+1)<<1)+(yy+1))+xx)<<1)+1);
+	  q=Cuarto(cuarto)+6+((((((yy+1)<<4)+((yy+1)<<1)+(yy+1))+xx)<<1)+1);
 	  if((!(mapa[q]&224))&&(mapa[q]&31)) lugar=lugar|2;
 	}
 	if(xx+1<19) {
-	  q=((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+(xx+1))<<1)+1);
+	  q=Cuarto(cuarto)+6+(((((yy<<4)+(yy<<1)+yy)+(xx+1))<<1)+1);
 	  if((!(mapa[q]&224))&&(mapa[q]&31)) lugar=lugar|1;
 	}
 	if(lugar) mapa[q2+1]=lugar;
@@ -2628,37 +2438,37 @@ for(cuarto=0;cuarto<NUM_CUARTOS;cuarto++) {
       }
       if(mapa[q2]==15) {
 	if(xx-1>=0&&yy-1>=0) {
-	  q=((cuarto<<9)+(cuarto<<6))+6+(((((yy-1)<<4)+((yy-1)<<1)+(yy-1))+(xx-1))<<1); mapa[q] = mapa[q]|1;
+	  q=Cuarto(cuarto)+6+(((((yy-1)<<4)+((yy-1)<<1)+(yy-1))+(xx-1))<<1); mapa[q] = mapa[q]|1;
 	}
 	if(yy-1>=0) {
-	  q=((cuarto<<9)+(cuarto<<6))+6+(((((yy-1)<<4)+((yy-1)<<1)+(yy-1))+xx)<<1);     mapa[q] = mapa[q]|3;
+	  q=Cuarto(cuarto)+6+(((((yy-1)<<4)+((yy-1)<<1)+(yy-1))+xx)<<1);     mapa[q] = mapa[q]|3;
 	}
 	if(xx+1<19&&yy-1>=0) {
-	 q=((cuarto<<9)+(cuarto<<6))+6+(((((yy-1)<<4)+((yy-1)<<1)+(yy-1))+(xx+1))<<1); mapa[q] = mapa[q]|2;
+	 q=Cuarto(cuarto)+6+(((((yy-1)<<4)+((yy-1)<<1)+(yy-1))+(xx+1))<<1); mapa[q] = mapa[q]|2;
 	}
 
 	if(xx-1>=0) {
-	  q=((cuarto<<9)+(cuarto<<6))+6+((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1); mapa[q] = mapa[q]|9;
+	  q=Cuarto(cuarto)+6+((((yy<<4)+(yy<<1)+yy)+(xx-1))<<1); mapa[q] = mapa[q]|9;
 	}
 	if(xx+1<19) {
-	  q=((cuarto<<9)+(cuarto<<6))+6+((((yy<<4)+(yy<<1)+yy)+(xx+1))<<1); mapa[q] = mapa[q]|6;
+	  q=Cuarto(cuarto)+6+((((yy<<4)+(yy<<1)+yy)+(xx+1))<<1); mapa[q] = mapa[q]|6;
 	}
 
 	if(xx-1>=0&&yy+1<15) {
-	  q=((cuarto<<9)+(cuarto<<6))+6+(((((yy+1)<<4)+((yy+1)<<1)+(yy+1))+(xx-1))<<1); mapa[q] = mapa[q]|8;
+	  q=Cuarto(cuarto)+6+(((((yy+1)<<4)+((yy+1)<<1)+(yy+1))+(xx-1))<<1); mapa[q] = mapa[q]|8;
 	}
 	if(yy+1<15) {
-	  q=((cuarto<<9)+(cuarto<<6))+6+(((((yy+1)<<4)+((yy+1)<<1)+(yy+1))+xx)<<1);     mapa[q] = mapa[q]|12;
+	  q=Cuarto(cuarto)+6+(((((yy+1)<<4)+((yy+1)<<1)+(yy+1))+xx)<<1);     mapa[q] = mapa[q]|12;
 	}
 	if(xx+1<19&&yy+1<15) {
-	  q=((cuarto<<9)+(cuarto<<6))+6+(((((yy+1)<<4)+((yy+1)<<1)+(yy+1))+(xx+1))<<1); mapa[q] = mapa[q]|4;
+	  q=Cuarto(cuarto)+6+(((((yy+1)<<4)+((yy+1)<<1)+(yy+1))+(xx+1))<<1); mapa[q] = mapa[q]|4;
 	}
       }
     }
 }
 }
 
-/* Funcion para dibujar todo el mapa en pantalla virtual                 */
+/* Guarda las capas fijas aunque los personajes cambien de celda. */
 void render_mapa(char cuarto) {
   int x,y,i;
   unsigned char tipo;
@@ -2686,53 +2496,62 @@ void dibuja_cuarto(void) {
   energia(0,1);
   show_vidas(0,1);
 }
+void restaura_cuarto(void) {
+  unsigned char anterior=current;
+  char sala=cuarto;
+  dibuja_cuarto();
+  cuarto=cuarto_activo;
+  for(current=0;current<MAX_GUYS;current++)
+    if(sinf[current].existe&&sinf[current].cuarto==cuarto_activo) repinta_actor();
+  current=anterior;
+  cuarto=sala;
+  gemas_completas(1);
+}
 void acomoda_personajes(void) {
 int xx, yy;
-char cuarto, personaje;
+char cuarto;
+unsigned char personaje;
    /* Acomodando personajes en el mapa */
- for(xx=0;xx<MAX_GUYS;xx++) sinf[xx].existe=0;
- for(cuarto=0;cuarto <NUM_CUARTOS;cuarto++) {
-  for(yy=0;yy<15;yy++)
-    for(xx=0;xx<19;xx++) {
-      personaje = mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+xx)<<1)+1)];
-      if(personaje >= 99) {
-	  personaje-=99;
-	  mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+xx)<<1)+1)]=0;
-	  sinf[personaje].xx=xx+1;
-	  sinf[personaje].yy=yy;
-	  sinf[personaje].xx_old=xx+1;
-	  sinf[personaje].yy_old=yy;
-	  sinf[personaje].xx_dest=xx+1;
-	  sinf[personaje].yy_dest=yy;
-	  sinf[personaje].donde = (rand()%8)+1;
-	  sinf[personaje].vision = (rand()%8)+1;
-	  sinf[personaje].existe=1;
-	  sinf[personaje].proceso=0;
-	  sinf[personaje].cuarto=cuarto;
-      }
-    }
+ for(xx=0;xx<MAX_GUYS;xx++) {
+   sinf[xx].existe=sinf[xx].chase=herido[xx]=0;
+   p_hit[xx]=p_piensa[xx]=iq_hit;
  }
+ for(cuarto=0;cuarto<NUM_CUARTOS;cuarto++)
+   for(yy=0;yy<15;yy++)
+     for(xx=1;xx<=19;xx++) {
+       personaje=Objeto(cuarto,xx,yy);
+       if(personaje<99) continue;
+       if(personaje>=99+MAX_GUYS) Termina(4);
+       personaje-=99;
+       tipos &e=sinf[personaje];
+       if(e.tipo<1||e.tipo>5||e.existe) Termina(4);
+       e.xx=e.xx_old=e.xx_dest=xx;
+       e.yy=e.yy_old=e.yy_dest=yy;
+       e.donde=e.vision=(rand()%8)+1;
+       e.existe=1;
+       e.proceso=0;
+       e.cuarto=cuarto;
+     }
+ if(!sinf[0].existe||sinf[0].cuarto!=cuarto_activo) Termina(4);
 }
 /* Funcion para limpiar un cuarto */
 void clean_cuarto(char cuarto) {
-int xx,yy;
-char personaje;
-  for(yy=0;yy<15;yy++)
-    for(xx=0;xx<19;xx++)
-      if(mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+xx)<<1)+1)]>=99) {
-	 mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+xx)<<1)+1)]=0;
-      }
-  for(personaje=0;personaje<MAX_GUYS;personaje++)
-    if(sinf[personaje].cuarto==cuarto&&sinf[personaje].existe) {
-      xx=sinf[personaje].xx-1;
-      yy=sinf[personaje].yy;
-      if(!mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+xx)<<1)+1)])
-	mapa[((cuarto<<9)+(cuarto<<6))+6+(((((yy<<4)+(yy<<1)+yy)+xx)<<1)+1)]=personaje+99;
-      sinf[personaje].xx_old=sinf[personaje].xx;
-      sinf[personaje].yy_old=sinf[personaje].yy;
-      sinf[personaje].xx_dest=sinf[personaje].xx;
-      sinf[personaje].yy_dest=sinf[personaje].yy;
+  int x,y;
+  unsigned char personaje;
+  for(y=0;y<15;y++)
+    for(x=1;x<=19;x++)
+      if((unsigned char)Objeto(cuarto,x,y)>=99) Objeto(cuarto,x,y)=0;
+  for(personaje=0;personaje<MAX_GUYS;personaje++) {
+    tipos &e=sinf[personaje];
+    if(e.cuarto!=cuarto) continue;
+    if(e.existe==2) { e.existe=0; e.chase=0; }
+    if(e.existe==1) {
+      Objeto(cuarto,e.xx,e.yy)=personaje+99;
+      e.xx_dest=e.xx_old=e.xx;
+      e.yy_dest=e.yy_old=e.yy;
+      e.proceso=0;
     }
+  }
 }
 
 /* Funcion que sirve para reservar memoria para los sprites                */
@@ -2747,12 +2566,10 @@ void reserva_memoria(void) {
  if(!(sprite1 = (char far *)farmalloc(21504)))ERROR(1,3);
  if(!(sprite2 = (char far *)farmalloc(21504)))ERROR(1,4);
  if(!(sprite3 = (char far *)farmalloc(21504)))ERROR(1,5);
- if(!(sprite4 = (char far *)farmalloc(21504)))ERROR(1,6);
- if(!(sprite5 = (char far *)farmalloc(21504)))ERROR(1,7);
  if(!(sprite6 = (char far *)farmalloc(4096)))ERROR(1,8);
 
  /* Reservando memoria para los datos del mapa:                               */
- if(!(mapa = (char *)malloc(18432)))ERROR(1,9);
+ if(!(mapa = (char *)malloc(NUM_CUARTOS*TAM_CUARTO)))ERROR(1,9);
 
 
  /* Reservando memoria para los sprites no moviles:                           */
@@ -2776,32 +2593,56 @@ if ((archivo = fopen(filename, "rb")) == NULL) {
    fprintf(stderr, "\nERROR: No se encuentra o da¤ado el archivo de mapas\n");
    Termina(0);
 }
-fread(mapa, ((NUM_CUARTOS<<9)+(NUM_CUARTOS<<6)), 1, archivo);
-fread(&cuarto_activo, sizeof(cuarto_activo), 1, archivo);
-fread(sinf, sizeof(tipos)*MAX_GUYS, 1, archivo);
-fread(&sinf_0_vidas, sizeof(sinf_0_vidas), 1, archivo);
-fread(&sinf_0_powr, sizeof(sinf_0_powr), 1, archivo);
-fread(gemas, sizeof(gemas), 1, archivo);
-nuevocuarto=cuarto_activo;
+if(fread(mapa,Cuarto(NUM_CUARTOS),1,archivo)!=1||
+   fread(&cuarto_activo,sizeof(cuarto_activo),1,archivo)!=1||
+   fread(sinf,sizeof(tipos)*MAX_GUYS,1,archivo)!=1||
+   fread(&sinf_0_vidas,sizeof(sinf_0_vidas),1,archivo)!=1||
+   fread(&sinf_0_powr,sizeof(sinf_0_powr),1,archivo)!=1||
+   fread(gemas,sizeof(gemas),1,archivo)!=1||
+   cuarto_activo>=NUM_CUARTOS) Termina(4);
+nuevocuarto=sinf_0_oldcuarto=cuarto_activo;
+ultima_salida=0;
 fclose(archivo);
 }
 /* Funcion para guardar el juego */
 void save_mapa(char *filename) {
-FILE *archivo;
-if ((archivo = fopen(filename, "wb")) == NULL) {
-   SetTxt();
-   fprintf(stderr, "\nERROR: No se encuentra o da¤ado el archivo de mapas\n");
-   raw_key=0;
-   while(!raw_key);
-   Termina(0);
-}
-fwrite(mapa, ((NUM_CUARTOS<<9)+(NUM_CUARTOS<<6)), 1, archivo);
-fwrite(&cuarto_activo, sizeof(cuarto_activo), 1, archivo);
-fwrite(sinf, sizeof(tipos)*MAX_GUYS, 1, archivo);
-fwrite(&sinf_0_vidas, sizeof(sinf_0_vidas), 1, archivo);
-fwrite(&sinf_0_powr, sizeof(sinf_0_powr), 1, archivo);
-fwrite(gemas, sizeof(gemas), 1, archivo);
-fclose(archivo);
+  FILE *archivo=fopen("FLAB.$$$","wb");
+  int sala,i,p,error;
+  char datos[TAM_CUARTO], anterior;
+  if(!archivo) return;
+  for(sala=0;sala<NUM_CUARTOS;sala++) {
+    memcpy(datos,mapa+Cuarto(sala),sizeof(datos));
+    for(i=7;i<TAM_CUARTO;i+=2)
+      if((unsigned char)datos[i]>=99) datos[i]=0;
+    for(p=0;p<MAX_GUYS;p++)
+      if(sinf[p].existe==1&&sinf[p].cuarto==sala)
+        datos[7+2*Celda(sinf[p].xx,sinf[p].yy)]=p+99;
+    fwrite(datos,1,sizeof(datos),archivo);
+  }
+  fwrite(&cuarto_activo,sizeof(cuarto_activo),1,archivo);
+  fwrite(sinf,sizeof(tipos)*MAX_GUYS,1,archivo);
+  fwrite(&sinf_0_vidas,sizeof(sinf_0_vidas),1,archivo);
+  fwrite(&sinf_0_powr,sizeof(sinf_0_powr),1,archivo);
+  fwrite(gemas,sizeof(gemas),1,archivo);
+  error=ferror(archivo);
+  if(fclose(archivo)||error) {
+    remove("FLAB.$$$");
+    return;
+  }
+  archivo=fopen(filename,"rb");
+  anterior=(archivo!=0);
+  if(anterior) {
+    fclose(archivo);
+    if(rename(filename,"FLAB.BAK")) {
+      remove("FLAB.$$$");
+      return;
+    }
+  }
+  if(rename("FLAB.$$$",filename)) {
+    if(anterior) rename("FLAB.BAK",filename);
+    remove("FLAB.$$$");
+  }
+  else if(anterior) remove("FLAB.BAK");
 }
 void Reiniciar(char *filename) {
 /* Iniciando personajes, mapa y juego */
@@ -2845,105 +2686,43 @@ void kill(char personaje) {
    sinf[personaje].energia=0;
    xpic=sinf[personaje].xx;
    ypic=sinf[personaje].yy;
-   PutSprite(75,xpic,ypic,1,32);
-   if(mapa[((cuarto<<9)+(cuarto<<6))+6+(((((ypic<<4)+(ypic<<1)+ypic)+(xpic-1))<<1)+1)]==personaje+99) {
-      mapa[((cuarto<<9)+(cuarto<<6))+6+(((((ypic<<4)+(ypic<<1)+ypic)+(xpic-1))<<1)+1)]=0;
+   if(cuarto==cuarto_activo) PutSprite(75,xpic,ypic,1,32);
+   if(mapa[Cuarto(cuarto)+6+(((((ypic<<4)+(ypic<<1)+ypic)+(xpic-1))<<1)+1)]==personaje+99) {
+      mapa[Cuarto(cuarto)+6+(((((ypic<<4)+(ypic<<1)+ypic)+(xpic-1))<<1)+1)]=0;
    }
    xpic=sinf[personaje].xx_old;
    ypic=sinf[personaje].yy_old;
-   PutSprite(75,xpic,ypic,1,32);
-   if(mapa[((cuarto<<9)+(cuarto<<6))+6+(((((ypic<<4)+(ypic<<1)+ypic)+(xpic-1))<<1)+1)]==personaje+99) {
-      mapa[((cuarto<<9)+(cuarto<<6))+6+(((((ypic<<4)+(ypic<<1)+ypic)+(xpic-1))<<1)+1)]=0;
+   if(cuarto==cuarto_activo) PutSprite(75,xpic,ypic,1,32);
+   if(mapa[Cuarto(cuarto)+6+(((((ypic<<4)+(ypic<<1)+ypic)+(xpic-1))<<1)+1)]==personaje+99) {
+      mapa[Cuarto(cuarto)+6+(((((ypic<<4)+(ypic<<1)+ypic)+(xpic-1))<<1)+1)]=0;
    }
   }
 } /* Termina funcion kill() */
 
 /* Funcion que sirve para leer de los archivos del juego, los datos necesarios*/
+void LeeRecurso(char *nombre, char *destino, unsigned int bytes) {
+  FILE *archivo=fopen(nombre,"rb");
+  if(!archivo||fread(destino,1,bytes,archivo)!=bytes) {
+    fprintf(stderr,"\nERROR: Revisa %s\n",nombre);
+    exit(2);
+  }
+  fclose(archivo);
+}
 void abre_archivos(void) {
-FILE *archivo;
-/* Abriendo archivos de sprites moviles */
-if ((archivo = fopen("S1.RAW", "rb")) == NULL) {
-   fprintf(stderr, "\nERROR: No se encuentra o da¤ado S1.RAW\n");
-   exit(1000); }
-fread(sprite1, 21504, 1, archivo);
-fclose(archivo);
-if ((archivo = fopen("S2.RAW", "rb")) == NULL) {
-   fprintf(stderr, "\nERROR: No se encuentra o da¤ado S2.RAW\n");
-   exit(1000); }
-fread(sprite2, 21504, 1, archivo);
-fclose(archivo);
-if ((archivo = fopen("S3.RAW", "rb")) == NULL) {
-   fprintf(stderr, "\nERROR: No se encuentra o da¤ado S3.RAW\n");
-   exit(1000); }
-fread(sprite3, 21504, 1, archivo);
-fclose(archivo);
-if ((archivo = fopen("S4.RAW", "rb")) == NULL) {
-   fprintf(stderr, "\nERROR: No se encuentra o da¤ado S4.RAW\n");
-   exit(1000); }
-fread(sprite4, 21504, 1, archivo);
-fclose(archivo);
-if ((archivo = fopen("S5.RAW", "rb")) == NULL) {
-   fprintf(stderr, "\nERROR: No se encuentra o da¤ado S5.RAW\n");
-   exit(1000); }
-fread(sprite5, 21504, 1, archivo);
-fclose(archivo);
-if ((archivo = fopen("S6.RAW", "rb")) == NULL) {
-   fprintf(stderr, "\nERROR: No se encuentra o da¤ado S6.RAW\n");
-   exit(1000); }
-fread(sprite6, 4096, 1, archivo);
-fclose(archivo);
-
-/* Abriendo archivo de fuentes */
-if ((archivo = fopen("FONT.CHS", "rb")) == NULL) {
-   fprintf(stderr, "\nERROR: No se encuentra o da¤ado FONT.CHS\n");
-   exit(1000); }
-fread(font, 4096, 1, archivo);
-fclose(archivo);
-
-/* Abriendo botones */
-if ((archivo = fopen("BOTONES.RAW", "rb")) == NULL) {
-   fprintf(stderr, "\nERROR: No se encuentra o da¤ado BOTONES.RAW\n");
-   exit(1000); }
-fread(botones, 684, 1, archivo);
-fclose(archivo);
-
-/* Abriendo archivo de sprites de suelo */
-if ((archivo = fopen("LAND.RAW", "rb")) == NULL) {
-   fprintf(stderr, "\nERROR: No se encuentra o da¤ado LAND.RAW\n");
-   exit(1000); }
-fread(land, 13312, 1, archivo);
-fclose(archivo);
-
-/* Abriendo archivo de sprites de paredes */
-if ((archivo = fopen("ROCK.RAW", "rb")) == NULL) {
-   fprintf(stderr, "\nERROR: No se encuentra o da¤ado ROCK.RAW\n");
-   exit(1000); }
-fread(rock, 17408, 1, archivo);
-fclose(archivo);
-/* Abriendo archivo de sprites de arboles */
-if ((archivo = fopen("TREE.RAW", "rb")) == NULL) {
-   fprintf(stderr, "\nERROR: No se encuentra o da¤ado TREE.RAW\n");
-   exit(1000); }
-fread(tree, 3072, 1, archivo);
-fclose(archivo);
-/* Abriendo archivo de cursores de mouse */
-if ((archivo = fopen("CURSOR.RAW", "rb")) == NULL) {
-   fprintf(stderr, "\nERROR: No se encuentra o da¤ado CURSOR.RAW\n");
-   exit(1000); }
-fread(v_mouse, 3072, 1, archivo);
-fclose(archivo);
-/* Abriendo archivo de logotipo del ITM */
-if ((archivo = fopen("LOGO.RAW", "rb")) == NULL) {
-   fprintf(stderr, "\nERROR: No se encuentra o da¤ado LOGO.RAW\n");
-   exit(1000); }
-fread(logo, 16384, 1, archivo);
-fclose(archivo);
-/* Abriendo archivo con fondo para los menues */
-if ((archivo = fopen("TILE.RAW", "rb")) == NULL) {
-   fprintf(stderr, "\nERROR: No se encuentra o da¤ado TILE.RAW\n");
-   exit(1000); }
-fread(tile, 1024, 1, archivo);
-fclose(archivo);
+  int i;
+  LeeRecurso("S1.RAW",sprite1,21440);
+  for(i=21440;i<21504;i++) sprite1[i]=0;
+  LeeRecurso("S2.RAW",sprite2,21504);
+  LeeRecurso("S3.RAW",sprite3,21504);
+  LeeRecurso("S6.RAW",sprite6,4096);
+  LeeRecurso("FONT.CHS",font[0],4096);
+  LeeRecurso("BOTONES.RAW",botones,684);
+  LeeRecurso("LAND.RAW",land,13312);
+  LeeRecurso("ROCK.RAW",rock,17408);
+  LeeRecurso("TREE.RAW",tree,3072);
+  LeeRecurso("CURSOR.RAW",v_mouse,3072);
+  LeeRecurso("LOGO.RAW",logo,16384);
+  LeeRecurso("TILE.RAW",tile,1024);
 }
 
 void escribe(char *filename, int xx, int yy, char color) {
