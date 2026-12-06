@@ -1122,22 +1122,30 @@ char libre(char sala, int x, int y, char personaje, char terreno=0) {
 char PasoLibre(char sala, int x, int y, char dir, char personaje, char terreno=0) {
   return (dir&1)&&libre(sala,x+dir_x[dir],y+dir_y[dir],personaje,terreno);
 }
-int Heuristica(int x, int y, int tx, int ty, char vecino) {
+enum { RUTA_CELDA, RUTA_VECINO, RUTA_HUIDA };
+int Heuristica(int x, int y, int tx, int ty, char modo, int alcance) {
   int dx=abs(x-tx), dy=abs(y-ty);
-  if(vecino) {
+  if(modo==RUTA_HUIDA) {
+    int lejos=dx>dy?dx:dy;
+    return lejos<alcance?alcance-lejos:0;
+  }
+  if(modo==RUTA_VECINO) {
     if(dx) dx--;
     if(dy) dy--;
   }
   return dx+dy;
 }
 /* A* comparte su espacio de trabajo entre el heroe y los enemigos. */
-int BuscaRuta(char personaje, int tx, int ty, char vecino, char *camino, char terreno=0) {
+int BuscaRuta(char personaje, int tx, int ty, char modo, char *camino,
+              char terreno=0, int alcance=0) {
   static int costo[CELDAS], abiertos[CELDAS];
   static char padre[CELDAS];
   int i,n=1,indice,origen,x,y,xx,yy,siguiente,mejor,puntos,minimo,nuevo,largo=0;
+  int refugio,falta,h;
   char dir,sala=sinf[personaje].cuarto,primero=0;
-  if(!EnCuarto(tx,ty)||(!vecino&&!libre(sala,tx,ty,personaje,terreno))) return 0;
-  origen=Celda(sinf[personaje].xx,sinf[personaje].yy);
+  if(!EnCuarto(tx,ty)||(modo==RUTA_CELDA&&!libre(sala,tx,ty,personaje,terreno))) return 0;
+  origen=refugio=Celda(sinf[personaje].xx,sinf[personaje].yy);
+  falta=Heuristica(sinf[personaje].xx,sinf[personaje].yy,tx,ty,modo,alcance);
   for(i=0;i<CELDAS;i++) costo[i]=32767;
   abiertos[0]=origen;
   costo[origen]=0;
@@ -1145,21 +1153,20 @@ int BuscaRuta(char personaje, int tx, int ty, char vecino, char *camino, char te
     minimo=32767;
     for(i=0;i<n;i++) {
       indice=abiertos[i];
-      puntos=costo[indice]+Heuristica(indice%ANCHO_CUARTO+1,indice/ANCHO_CUARTO,tx,ty,vecino);
+      puntos=costo[indice]+Heuristica(indice%ANCHO_CUARTO+1,indice/ANCHO_CUARTO,tx,ty,modo,alcance);
       if(puntos<minimo) { minimo=puntos; mejor=i; }
     }
     indice=abiertos[mejor];
     abiertos[mejor]=abiertos[--n];
     x=indice%ANCHO_CUARTO+1; y=indice/ANCHO_CUARTO;
-    if(distancia(x,y,tx,ty)<=vecino) {
-      while(indice!=origen) {
-        dir=padre[indice];
-        if(camino) camino[largo]=dir;
-        largo++;
-        primero=dir;
-        indice-=dir_y[dir]*ANCHO_CUARTO+dir_x[dir];
-      }
-      return camino?largo:primero;
+    h=Heuristica(x,y,tx,ty,modo,alcance);
+    if(!h) {
+      refugio=indice;
+      break;
+    }
+    if(modo==RUTA_HUIDA&&h<falta) {
+      refugio=indice;
+      falta=h;
     }
     for(dir=1;dir<=7;dir+=2) {
       if(!PasoLibre(sala,x,y,dir,personaje,terreno)) continue;
@@ -1173,7 +1180,14 @@ int BuscaRuta(char personaje, int tx, int ty, char vecino, char *camino, char te
       }
     }
   }
-  return 0;
+  while(refugio!=origen) {
+    dir=padre[refugio];
+    if(camino) camino[largo]=dir;
+    largo++;
+    primero=dir;
+    refugio-=dir_y[dir]*ANCHO_CUARTO+dir_x[dir];
+  }
+  return camino?largo:primero;
 }
 void Destino(char personaje, char dir) {
   sinf[personaje].xx_dest=sinf[personaje].xx+dir_x[dir];
@@ -1324,15 +1338,16 @@ void Combate(char atacante, char victima) {
 void seguir_heroe(char curr) {
   tipos &e=sinf[curr];
   int x=e.xx,y=e.yy,xx=sinf[0].xx,yy=sinf[0].yy;
-  int lejos=distancia(x,y,xx,yy), mejor, n;
-  char dir=0,k,reciente;
+  int lejos=distancia(x,y,xx,yy);
+  char dir=0,reciente;
+  char timido=e.tipo==3||(e.tipo==5&&(curr&3)==1);
   if(e.existe!=1||e.proceso) return;
   if((unsigned int)(iq_hit-p_piensa[curr])<8) return;
   p_piensa[curr]=iq_hit;
   Destino(curr,0);
   if(e.cuarto!=cuarto_activo) {
     if(e.chase&&e.cuarto==sinf_0_oldcuarto) {
-      dir=BuscaRuta(curr,sinf_0_oldcuarto_xx,sinf_0_oldcuarto_yy,0,0);
+      dir=BuscaRuta(curr,sinf_0_oldcuarto_xx,sinf_0_oldcuarto_yy,RUTA_CELDA,0);
       if(dir) Destino(curr,dir);
     }
     else e.chase=0;
@@ -1340,20 +1355,15 @@ void seguir_heroe(char curr) {
   }
   reciente=herido[curr]&&(unsigned int)(iq_hit-p_herida[curr])<240;
   if(!reciente) herido[curr]=0;
-  if((e.tipo==3&&(lejos<=3||reciente))||(e.tipo==2&&reciente&&e.energia<25)) {
+  if((timido&&(lejos<=3||reciente))||(e.tipo==2&&reciente&&e.energia<25)) {
     e.chase=0;
-    mejor=Heuristica(x,y,xx,yy,0);
-    for(k=1;k<=7;k+=2) {
-      if(!PasoLibre(e.cuarto,x,y,k,curr)) continue;
-      n=Heuristica(x+dir_x[k],y+dir_y[k],xx,yy,0);
-      if(n>mejor) { mejor=n; dir=k; }
-    }
+    dir=BuscaRuta(curr,xx,yy,RUTA_HUIDA,0,0,reciente?6:4);
   }
   else if((e.tipo==2&&lejos<=6)||(e.tipo==4&&(lejos<=3||reciente))||
-          (e.tipo==5&&reciente)) {
+          (e.tipo==5&&!timido&&reciente)) {
     e.chase=1;
     if(lejos==1) Combate(curr,0);
-    else dir=BuscaRuta(curr,xx,yy,1,0);
+    else dir=BuscaRuta(curr,xx,yy,RUTA_VECINO,0);
   }
   else {
     e.chase=0;
@@ -2464,7 +2474,7 @@ void IO_check(void) {
       tipos &e=sinf[h.chase];
       if(e.existe!=1||e.cuarto!=cuarto_activo) h.chase=0;
       else if(distancia(h.xx,h.yy,e.xx,e.yy)==1) Combate(0,h.chase);
-      else Destino(0,BuscaRuta(0,e.xx,e.yy,1,0));
+      else Destino(0,BuscaRuta(0,e.xx,e.yy,RUTA_VECINO,0));
     }
     else if(ruta_x) {
       if(h.xx==ruta_x&&h.yy==ruta_y) {
@@ -2476,8 +2486,8 @@ void IO_check(void) {
           ruta_largo=0;
         if(!ruta_largo&&(unsigned int)(iq_hit-p_ruta)>=8) {
           p_ruta=iq_hit;
-          ruta_pos=ruta_largo=BuscaRuta(0,ruta_x,ruta_y,0,ruta);
-          if(!ruta_largo) ruta_pos=ruta_largo=BuscaRuta(0,ruta_x,ruta_y,0,ruta,1);
+          ruta_pos=ruta_largo=BuscaRuta(0,ruta_x,ruta_y,RUTA_CELDA,ruta);
+          if(!ruta_largo) ruta_pos=ruta_largo=BuscaRuta(0,ruta_x,ruta_y,RUTA_CELDA,ruta,1);
           if(!ruta_largo) cancela_ruta();
         }
         if(ruta_pos&&PasoLibre(cuarto_activo,h.xx,h.yy,ruta[ruta_pos-1],0))
