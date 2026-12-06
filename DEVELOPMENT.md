@@ -82,3 +82,9 @@ The first connected canopy used one green patch for all three tree types. The ne
 Matched DOSBox captures of rooms 7, 8, 12, and 19 preserved 193,608 opaque sprite pixels in connected stands. Those pixels show 36 palette entries, up from 17 in the previous renderer. All 336 shared edges in the sample have a solid center, and the 29 isolated trees match the previous captures pixel for pixel.
 
 In a matched run at 30,000 cycles with 512 KiB of video RAM, drawing and displaying all 25 rooms took 819 timer ticks before these two changes and 814 after. Free conventional memory after loading the graphics was 413,792 bytes before and 414,608 after.
+
+### Larger items
+
+The nine pickup and gear icons scale from 13 × 13 to 17 × 17 on the floor and in the equipment slot. The four quest gems gain two pixels in each dimension and keep their original 32 × 32 frames. Both changes reuse the original colors and add no sprite buffers.
+
+Matched DOSBox captures show more visible pixels for every floor item. The elixir grows from 68 to 110 visible pixels. The equipment slot contains the larger shield and sword, and the underlying pixels restore cleanly after swapping and clearing gear. Removing each floor item also restores its tile pixel for pixel.

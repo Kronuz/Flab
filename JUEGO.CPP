@@ -106,6 +106,7 @@
 #define BOTAS 90
 #define GRILLETE 91
 #define VELO 92
+#define TAM_OBJETO 17
 #define MAPA_ESCUDO_ANTIGUO 0x10
 #define MAPA_SIEMBRA_EQUIPO 0x08
 #define MAPA_SIEMBRA_ESCUDOS 0x40
@@ -922,26 +923,27 @@ char PixelObjeto(char objeto, int x, int y) {
     {144,147,151,250}, {96,102,107,232},
     {96,197,247,246}, {128,132,137,238}, {235,128,136,141}, {228,122,243,241}
   };
-  char indice=objeto-ELIXIR,pixel=dibujo[indice][y][x];
+  static const char escala[TAM_OBJETO]={0,1,1,2,3,4,4,5,6,7,8,8,9,10,11,11,12};
+  char indice=objeto-ELIXIR,pixel=dibujo[indice][escala[y]][escala[x]];
   return pixel=='.'?0:colores[indice][pixel-'1'];
 }
 void CapaObjeto(char *dest, char objeto) {
   int x,y;
   char color;
-  for(y=0;y<13;y++)
-    for(x=0;x<13;x++) {
+  for(y=0;y<TAM_OBJETO;y++)
+    for(x=0;x<TAM_OBJETO;x++) {
       color=PixelObjeto(objeto,x,y);
-      if(color) dest[((y+9)<<5)+x+9]=color;
+      if(color) dest[((y+7)<<5)+x+7]=color;
     }
 }
 void MuestraEquipo(void) {
   int x,y;
   char color,equipo=Equipo();
-  for(y=0;y<13;y++)
-    for(x=0;x<13;x++) {
+  for(y=0;y<TAM_OBJETO;y++)
+    for(x=0;x<TAM_OBJETO;x++) {
       color=equipo?PixelObjeto(equipo,x,y):0;
-      if(!color) color=barra_fondo[((y+20)<<5)+x+10];
-      PPVGA(x+10,y+20,color);
+      if(!color) color=barra_fondo[((y+18)<<5)+x+8];
+      PPVGA(x+8,y+18,color);
     }
 }
 char Arbol(int x, int y) {
