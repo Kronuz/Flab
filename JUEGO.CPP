@@ -188,6 +188,7 @@ char font[256][16];           /* Arreglo de un tipo de fuente              */
  char far *sprite1;
  char far *sprite2;
  char far *sprite3;
+ char *sprite_alterno[2];
  char far *sprite6;
  char *mapa;
  char *botones;
@@ -975,6 +976,32 @@ void PutSprite(unsigned char tipo, int xx, int yy,char donde, char celda) {
   if(UNMOUSE) MouseOn();
   if(UNETIQUETA) EtiquetaOn(mx,my-10);
 }
+/* Los dos personajes comparten sus dibujos base con S2 y S3. */
+char *FormaActor(char *origen, char tipo, char slot) {
+  static char forma[2][1024], anterior_tipo[2];
+  static char *anterior[2];
+  int x,y,xx,yy;
+  char color,*fila=forma[slot];
+  if((tipo!=4&&tipo!=5)||sprite_alterno[tipo-4]) return origen;
+  if(origen==anterior[slot]&&tipo==anterior_tipo[slot]) return fila;
+  anterior[slot]=origen;
+  anterior_tipo[slot]=tipo;
+  for(y=0;y<32;y++) {
+    yy=tipo==4?y:y+2;
+    for(x=0;x<32;x++) {
+      xx=x;
+      if(tipo==4&&y>=5&&y<13) xx=3+((x*13)>>4);
+      if(tipo==5&&y>=21) xx=16+((x-16)*5)/4;
+      color=0;
+      if((unsigned int)xx<32&&yy<32) color=origen[(yy<<5)+xx];
+      if(color>=208&&color<=211) color+=tipo==4?8:12;
+      else if(tipo==5&&color>=128&&color<=143) color=235-((color-128)>>2);
+      else if(tipo==5&&color>=192&&color<=200) color=183+((color-192)>>1);
+      *fila++=color;
+    }
+  }
+  return forma[slot];
+}
 /* Para dibujar un sprite movil en (xx,yy) que habitaba en (x_old,y_old) */
 /* Este tipo de sprites se escriben directo a memoria                    */
 int movil(int x_old, int y_old, int xx, int yy,
@@ -982,9 +1009,14 @@ int movil(int x_old, int y_old, int xx, int yy,
 int x,y,nx,ny;
 char UNMOUSE=0;
 char UNETIQUETA=0;
-char color;
+char color,clase=sinf[actor].tipo;
 char reluce=herido[actor]&&(unsigned int)(iq_hit-p_herida[actor])<9;
 int nuevo_dx=split?-1:1, viejo_dx=oldsplit?-1:1;
+if(tipo==oldtipo) tipo=oldtipo=FormaActor(tipo,clase,0);
+else {
+  tipo=FormaActor(tipo,clase,0);
+  oldtipo=FormaActor(oldtipo,clase,1);
+}
 if(split) tipo+=31;
 if(oldsplit) oldtipo+=31;
   if((((mx+160>=xx)&&(mx-6<xx+32))&&(((my-10)+8>=yy)&&((my-10)<=yy+32)))||
@@ -1196,6 +1228,7 @@ char *ImagenActor(char actor, char dir) {
   char *hoja=sprite3;
   if(actor==1) hoja=sprite1;
   else if(actor==2||actor==4) hoja=sprite2;
+  if(actor>=4&&sprite_alterno[actor-4]) hoja=sprite_alterno[actor-4];
   return hoja+((cuadro_actor[dir]+1)<<10);
 }
 /* Para renovar los sprites cada vez que iq sea igual a cero              */
@@ -2708,12 +2741,36 @@ void LeeRecurso(char *nombre, char *destino, unsigned int bytes) {
   }
   fclose(archivo);
 }
+/* Una hoja alterna propia reemplaza la variante del personaje. */
+char *LeeAlterno(char *nombre, char *base) {
+  FILE *archivo=fopen(nombre,"rb");
+  char fila[32], *hoja=0;
+  int i,j;
+  if(!archivo) return 0;
+  for(i=0;i<21504;i+=32) {
+    if(fread(fila,1,32,archivo)!=32) break;
+    if(i<1024) continue;
+    for(j=0;j<32;j++)
+      if(fila[j]!=base[i+j]) break;
+    if(j<32) {
+      hoja=(char *)malloc(21504);
+      if(!hoja) ERROR(1,18);
+      fclose(archivo);
+      LeeRecurso(nombre,hoja,21504);
+      return hoja;
+    }
+  }
+  fclose(archivo);
+  return 0;
+}
 void abre_archivos(void) {
   int i;
   LeeRecurso("S1.RAW",sprite1,21440);
   for(i=21440;i<21504;i++) sprite1[i]=0;
   LeeRecurso("S2.RAW",sprite2,21504);
   LeeRecurso("S3.RAW",sprite3,21504);
+  sprite_alterno[0]=LeeAlterno("S4.RAW",sprite2);
+  sprite_alterno[1]=LeeAlterno("S5.RAW",sprite3);
   LeeRecurso("S6.RAW",sprite6,4096);
   LeeRecurso("FONT.CHS",font[0],4096);
   LeeRecurso("BOTONES.RAW",botones,684);
