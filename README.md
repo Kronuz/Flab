@@ -26,8 +26,18 @@ Press a key to leave the title screen, then choose *Iniciar juego*.
 - Press F12 to save the 640 × 480 indexed screenshot as `SCREEN.RAW`.
 
 Walking onto a pickup uses it. Blue elixirs restore 40 energy, purple poison takes 24,
-gold amulets strengthen the sword, and green hearts restore one life. A silver ward
-appears in the box above the energy bars and absorbs the next enemy hit.
+gold amulets strengthen the sword, and green hearts restore one life.
+
+The box above the energy bars holds one piece of equipment. Picking up another piece
+leaves the old one on the tile the hero just walked from.
+
+| Equipment | Effect while carried |
+| --- | --- |
+| Silver shield | Halves enemy damage, rounded up |
+| Sword | Adds five damage per strike |
+| Boots | Speed up walking |
+| Shackle | Slows walking and takes three damage off each strike |
+| Veil | Makes the hero partially transparent and harder to notice |
 
 To rebuild, run `TCC -ml -a- -2 -K -O JUEGO.CPP` with Turbo C++ 3.0 in DOS or DOSBox.
 The compiler needs its `BIN`, `INCLUDE`, and `LIB` directories configured.
